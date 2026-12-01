@@ -31,10 +31,10 @@ use eld_tendermint_mempool::{
 use eld_tendermint_p2p::{AddrBook, NodeKey, PexReactor, Switch, pex_channel_descriptors};
 use eld_tendermint_privval::{FilePV, PrivValidator, RemoteSigner};
 use eld_tendermint_state::{
-    CommitEvents, IndexTxs, StateStore, TM_CORE_SEMVER, TxIndex, load_or_init_chain,
+    CommitEvents, IndexTxs, State, StateStore, TM_CORE_SEMVER, TxIndex, load_or_init_chain,
 };
 use eld_tendermint_store::{BlockStore, RocksDb};
-use eld_tendermint_types::{BLOCK_PROTOCOL, Level, log_line, upper_hex};
+use eld_tendermint_types::{BLOCK_PROTOCOL, GenesisDoc, Level, log_line, upper_hex};
 
 use crate::app::{AbciApp, info_request};
 use crate::error::{Error, fail};
@@ -104,7 +104,52 @@ impl Drop for NodeProcess {
     }
 }
 
+/// Local to `boot`. Not stored on the node or a reactor.
+///
+/// `Running` holds the stores after `load_or_init_chain`. The enum is larger
+/// than its unit variants because that value is moved once into reactor start.
+#[allow(clippy::large_enum_variant)]
+enum BootMode {
+    Fresh,
+    /// Nothing constructs this until wipe, summary fetch, and state install exist.
+    #[allow(dead_code)]
+    Restore,
+    Running(PreparedNode),
+}
+
+/// What `boot` holds once chain state is loaded.
+struct PreparedNode {
+    config: Config,
+    genesis: GenesisDoc,
+    node_key: NodeKey,
+    node_id: String,
+    pv: Box<dyn PrivValidator>,
+    block_store: Arc<BlockStore<RocksDb>>,
+    state_store: Arc<StateStore<RocksDb>>,
+    app: AbciApp,
+    state: State,
+}
+
 fn boot(home: &Path, proxy_app: Option<&str>) -> Result<NodeProcess, Error> {
+    let mut mode = detect_initial_mode(home);
+    loop {
+        mode = match mode {
+            BootMode::Fresh => BootMode::Running(prepare_fresh(home, proxy_app)?),
+            BootMode::Restore => {
+                return Err(Error::new("restore is not implemented"));
+            }
+            BootMode::Running(prepared) => return start_from_existing_state(prepared),
+        };
+    }
+}
+
+/// Residual chain data still starts here. Sending it to `Restore` before wipe
+/// and summary install would stop a normal restart.
+fn detect_initial_mode(_home: &Path) -> BootMode {
+    BootMode::Fresh
+}
+
+fn prepare_fresh(home: &Path, proxy_app: Option<&str>) -> Result<PreparedNode, Error> {
     let mut config = load_home(home).map_err(fail)?;
     if let Some(proxy_app) = proxy_app {
         config.base.proxy_app = proxy_app.to_owned();
@@ -164,6 +209,31 @@ fn boot(home: &Path, proxy_app: Option<&str>) -> Result<NodeProcess, Error> {
             ],
         );
     }
+    Ok(PreparedNode {
+        config,
+        genesis,
+        node_key,
+        node_id,
+        pv,
+        block_store,
+        state_store,
+        app,
+        state,
+    })
+}
+
+fn start_from_existing_state(prepared: PreparedNode) -> Result<NodeProcess, Error> {
+    let PreparedNode {
+        config,
+        genesis,
+        node_key,
+        node_id,
+        pv,
+        block_store,
+        state_store,
+        app,
+        state,
+    } = prepared;
     let fast_sync = config.base.fast_sync && config.fastsync.version == "v0";
     let tx_index = open_tx_index(&config)?;
     let tx_for_reactors = tx_index
