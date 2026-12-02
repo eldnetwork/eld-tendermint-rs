@@ -48,6 +48,8 @@ eld-tendermint-mempool = { version = "0.0.1", path = "../mempool" }
 eld-tendermint-p2p = { version = "0.0.1", path = "../p2p" }
 eld-tendermint-privval = { version = "0.0.1", path = "../privval" }
 eld-tendermint-proto = { version = "0.0.1", path = "../proto" }
+eld-tendermint-state = { version = "0.0.1", path = "../state" }
+eld-tendermint-store = { version = "0.0.1", path = "../store" }
 eld-tendermint-types = { version = "0.0.1", path = "../types" }
 serde_json = "1"
 

@@ -23,7 +23,9 @@ use eld_tendermint_proto::abci::{
     ResponseCommit, ResponseDeliverTx, ResponseEndBlock, ResponseException, ResponseFlush,
     ResponseInfo, ResponseInitChain, ResponseQuery, request, response,
 };
-use eld_tendermint_types::Tx;
+use eld_tendermint_state::{StateStore, make_genesis_state};
+use eld_tendermint_store::RocksDb;
+use eld_tendermint_types::{GenesisDoc, Tx};
 use serde_json::Value;
 use tungstenite::stream::MaybeTlsStream;
 use tungstenite::{Message, WebSocket};
@@ -1082,6 +1084,7 @@ impl NodeChild {
             .arg("start")
             .arg("--home")
             .arg(home)
+            .env_remove("ELD_TM_FORCE_RESTORE")
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .spawn()
@@ -1447,6 +1450,77 @@ fn start_after_unsafe_reset_all_calls_init_chain_once() {
     let mut node = NodeChild::spawn(&home.path);
     let _addr = node.rpc_addr();
     assert_eq!(init_chain_calls.load(Ordering::SeqCst), 1);
+}
+
+#[test]
+fn saved_state_still_starts_fresh_and_skips_init_chain() {
+    let home = TestHome::new("detect-fresh");
+    let init_chain_calls = Arc::new(AtomicU64::new(0));
+    let proxy = stub_abci_counting(Arc::clone(&init_chain_calls));
+    write_home(&home.path, &proxy, "tcp://127.0.0.1:0");
+    let bytes = std::fs::read(home.path.join("config/genesis.json")).unwrap();
+    let mut genesis = GenesisDoc::from_json(&bytes).unwrap();
+    let state = make_genesis_state(&mut genesis).unwrap();
+    let db = RocksDb::open(home.path.join("data/state")).unwrap();
+    StateStore::new(db).save(&state).unwrap();
+
+    let mut node = NodeChild::spawn(&home.path);
+    let _addr = node.rpc_addr();
+    assert_eq!(init_chain_calls.load(Ordering::SeqCst), 0);
+    let stderr = node.stderr();
+    assert!(stderr.contains("detected=restore"), "{stderr}");
+    assert!(stderr.contains("using=fresh"), "{stderr}");
+    assert!(stderr.contains("state=0"), "{stderr}");
+}
+
+#[test]
+fn force_restore_wipes_and_exits() {
+    let home = TestHome::new("force-restore");
+    write_home(&home.path, "tcp://127.0.0.1:9", "tcp://127.0.0.1:0");
+    let blockstore = home.path.join("data/blockstore");
+    std::fs::create_dir_all(&blockstore).unwrap();
+    std::fs::write(blockstore.join("IDENTITY"), b"rocks").unwrap();
+    let mut child = Command::new(bin_path())
+        .arg("start")
+        .arg("--home")
+        .arg(&home.path)
+        .env("ELD_TM_FORCE_RESTORE", "1")
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut stderr_pipe = child.stderr.take().unwrap();
+    let stderr_handle = thread::spawn(move || {
+        let mut text = String::new();
+        let _ = stderr_pipe.read_to_string(&mut text);
+        text
+    });
+    let start = Instant::now();
+    let status = loop {
+        if let Some(status) = child.try_wait().unwrap() {
+            break status;
+        }
+        if start.elapsed() > Duration::from_secs(30) {
+            let _ = child.kill();
+            let stderr = stderr_handle.join().unwrap_or_default();
+            panic!("force restore did not exit\n{stderr}");
+        }
+        thread::sleep(Duration::from_millis(50));
+    };
+    let stderr = stderr_handle.join().unwrap_or_default();
+    assert!(!status.success(), "{stderr}");
+    assert!(stderr.contains("restore path entered"), "{stderr}");
+    assert!(
+        stderr.contains("summary fetch and state install are not implemented"),
+        "{stderr}"
+    );
+    assert!(!blockstore.exists());
+    let pv = FilePV::load(
+        home.path.join("config/priv_validator_key.json"),
+        home.path.join("data/priv_validator_state.json"),
+    )
+    .unwrap();
+    assert_eq!(pv.last_sign_state.height, 0);
 }
 
 fn run_reset(home: &Path, args: &[&str]) {

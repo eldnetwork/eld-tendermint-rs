@@ -2,13 +2,16 @@
 //! `eld-tendermint unsafe-reset-all` wipes chain data for the next start.
 
 mod app;
+mod boot_mode;
 mod challenge_response;
 mod connection;
 mod content_wait;
+mod disc_data;
 mod error;
 mod node;
 mod reset;
 mod rest;
+mod restore;
 mod rpc;
 mod rpc_json;
 mod wait;

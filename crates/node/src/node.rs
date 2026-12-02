@@ -31,13 +31,15 @@ use eld_tendermint_mempool::{
 use eld_tendermint_p2p::{AddrBook, NodeKey, PexReactor, Switch, pex_channel_descriptors};
 use eld_tendermint_privval::{FilePV, PrivValidator, RemoteSigner};
 use eld_tendermint_state::{
-    CommitEvents, IndexTxs, State, StateStore, TM_CORE_SEMVER, TxIndex, load_or_init_chain,
+    CommitEvents, IndexTxs, StateStore, TM_CORE_SEMVER, TxIndex, load_or_init_chain,
 };
 use eld_tendermint_store::{BlockStore, RocksDb};
-use eld_tendermint_types::{BLOCK_PROTOCOL, GenesisDoc, Level, log_line, upper_hex};
+use eld_tendermint_types::{BLOCK_PROTOCOL, Level, log_line, upper_hex};
 
 use crate::app::{AbciApp, info_request};
+use crate::boot_mode::{BootMode, PreparedNode, check_force_restore, detect_boot_mode};
 use crate::error::{Error, fail};
+use crate::restore::prepare_restore;
 use crate::rpc::NodeStatus;
 use crate::ws::{CommitPublisher, SubscriptionHub};
 
@@ -104,49 +106,16 @@ impl Drop for NodeProcess {
     }
 }
 
-/// Local to `boot`. Not stored on the node or a reactor.
-///
-/// `Running` holds the stores after `load_or_init_chain`. The enum is larger
-/// than its unit variants because that value is moved once into reactor start.
-#[allow(clippy::large_enum_variant)]
-enum BootMode {
-    Fresh,
-    /// Nothing constructs this until wipe, summary fetch, and state install exist.
-    #[allow(dead_code)]
-    Restore,
-    Running(PreparedNode),
-}
-
-/// What `boot` holds once chain state is loaded.
-struct PreparedNode {
-    config: Config,
-    genesis: GenesisDoc,
-    node_key: NodeKey,
-    node_id: String,
-    pv: Box<dyn PrivValidator>,
-    block_store: Arc<BlockStore<RocksDb>>,
-    state_store: Arc<StateStore<RocksDb>>,
-    app: AbciApp,
-    state: State,
-}
-
 fn boot(home: &Path, proxy_app: Option<&str>) -> Result<NodeProcess, Error> {
-    let mut mode = detect_initial_mode(home);
+    let force_restore = check_force_restore();
+    let mut mode = detect_boot_mode(home, force_restore)?;
     loop {
         mode = match mode {
             BootMode::Fresh => BootMode::Running(prepare_fresh(home, proxy_app)?),
-            BootMode::Restore => {
-                return Err(Error::new("restore is not implemented"));
-            }
+            BootMode::Restore => return Err(prepare_restore(home)),
             BootMode::Running(prepared) => return start_from_existing_state(prepared),
         };
     }
-}
-
-/// Residual chain data still starts here. Sending it to `Restore` before wipe
-/// and summary install would stop a normal restart.
-fn detect_initial_mode(_home: &Path) -> BootMode {
-    BootMode::Fresh
 }
 
 fn prepare_fresh(home: &Path, proxy_app: Option<&str>) -> Result<PreparedNode, Error> {
@@ -811,5 +780,196 @@ fn non_empty(value: &str, flag: &str) -> Result<String, Error> {
         Err(Error::new(format!("missing value for {flag}")))
     } else {
         Ok(value.to_owned())
+    }
+}
+
+#[cfg(test)]
+pub(crate) static LOG_TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+#[cfg(test)]
+mod tests {
+    use std::fs;
+    use std::path::PathBuf;
+    use std::sync::{Arc, Mutex, MutexGuard};
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    use eld_tendermint_privval::FilePV;
+    use eld_tendermint_state::make_genesis_state;
+    use eld_tendermint_store::Db;
+    use eld_tendermint_types::{GenesisDoc, set_log_capture};
+
+    use super::{RocksDb, StateStore};
+    use crate::boot_mode::{BootMode, detect_boot_mode};
+    use crate::disc_data::DiscDataFinder;
+
+    fn lock() -> MutexGuard<'static, ()> {
+        super::LOG_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|err| err.into_inner())
+    }
+
+    struct Capture(Arc<Mutex<String>>);
+
+    impl Capture {
+        fn start() -> Self {
+            let buf = Arc::new(Mutex::new(String::new()));
+            set_log_capture(Some(Arc::clone(&buf)));
+            Self(buf)
+        }
+
+        fn text(&self) -> String {
+            self.0.lock().unwrap().clone()
+        }
+    }
+
+    impl Drop for Capture {
+        fn drop(&mut self) {
+            set_log_capture(None);
+        }
+    }
+
+    struct TempHome(PathBuf);
+
+    impl TempHome {
+        fn new(name: &str) -> Self {
+            let nanos = SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap()
+                .as_nanos();
+            let path = std::env::temp_dir().join(format!("eld-tm-start-{nanos}-{name}"));
+            fs::create_dir_all(path.join("config")).unwrap();
+            fs::create_dir_all(path.join("data")).unwrap();
+            fs::write(
+                path.join("config/config.toml"),
+                b"moniker = \"restore-stub\"\n",
+            )
+            .unwrap();
+            Self(path)
+        }
+    }
+
+    impl Drop for TempHome {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
+    const GENESIS: &str = r#"{
+        "genesis_time": "2019-10-13T16:14:44Z",
+        "chain_id": "test-chain-QDKdJr",
+        "initial_height": "1",
+        "consensus_params": null,
+        "validators": [{
+            "pub_key":{"type":"tendermint/PubKeyEd25519","value":"AT/+aaL1eB0477Mud9JMm8Sh8BIvOYlPGC9KkIUmFaE="},
+            "power":"10",
+            "name":""
+        }],
+        "app_hash":""
+    }"#;
+
+    #[test]
+    fn empty_home_is_fresh_until_forced() {
+        let _guard = lock();
+        let home = TempHome::new("empty");
+        let pv = FilePV::load_or_gen_file_pv(
+            home.0.join("config/priv_validator_key.json"),
+            home.0.join("data/priv_validator_state.json"),
+        )
+        .unwrap();
+        assert_eq!(pv.last_sign_state.height, 0);
+        assert!(
+            !DiscDataFinder::new(&home.0)
+                .run()
+                .unwrap()
+                .suggests_restore()
+        );
+        assert!(matches!(
+            detect_boot_mode(&home.0, false).unwrap(),
+            BootMode::Fresh
+        ));
+        assert!(matches!(
+            detect_boot_mode(&home.0, true).unwrap(),
+            BootMode::Restore
+        ));
+    }
+
+    #[test]
+    fn residual_data_is_logged_and_still_starts_fresh() {
+        let _guard = lock();
+        let home = TempHome::new("residual");
+        write_state(&home, 7);
+        write_block_height(&home, 1, 4);
+        fs::create_dir_all(home.0.join("data/cs.wal")).unwrap();
+        fs::write(home.0.join("data/cs.wal/wal"), b"wal").unwrap();
+        fs::write(home.0.join("restore_in_progress"), b"marker").unwrap();
+        write_privval(&home, 12, 1, 2);
+        fs::create_dir_all(home.0.join("data/evidence.db")).unwrap();
+
+        let buf = Capture::start();
+        let mode = detect_boot_mode(&home.0, false).unwrap();
+
+        assert!(matches!(mode, BootMode::Fresh));
+        let text = buf.text();
+        assert!(
+            text.contains("detected=restore") && text.contains("using=fresh"),
+            "{text}"
+        );
+        assert!(text.contains("marker"), "{text}");
+        assert!(text.contains("state=7"), "{text}");
+        assert!(text.contains("blocks=4/1"), "{text}");
+        assert!(text.contains("privval=12/1/2"), "{text}");
+        assert!(text.contains("wal"), "{text}");
+        assert!(text.contains("evidence.db"), "{text}");
+    }
+
+    #[test]
+    fn goleveldb_blockstore_is_residual_and_still_fresh() {
+        let _guard = lock();
+        let home = TempHome::new("golevel");
+        let dir = home.0.join("data/blockstore");
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(dir.join("CURRENT"), b"MANIFEST-000001\n").unwrap();
+        fs::write(dir.join("LOG"), b"log\n").unwrap();
+        fs::write(dir.join("000001.ldb"), b"x").unwrap();
+
+        let buf = Capture::start();
+        let mode = detect_boot_mode(&home.0, false).unwrap();
+        assert!(matches!(mode, BootMode::Fresh));
+        let text = buf.text();
+        assert!(text.contains("detected=restore"), "{text}");
+        assert!(text.contains("using=fresh"), "{text}");
+        assert!(text.contains("blockstore-unreadable"), "{text}");
+    }
+
+    fn write_privval(home: &TempHome, height: i64, round: i32, step: i8) {
+        let mut pv = FilePV::load_or_gen_file_pv(
+            home.0.join("config/priv_validator_key.json"),
+            home.0.join("data/priv_validator_state.json"),
+        )
+        .unwrap();
+        pv.last_sign_state.height = height;
+        pv.last_sign_state.round = round;
+        pv.last_sign_state.step = step;
+        pv.save_state().unwrap();
+    }
+
+    fn write_state(home: &TempHome, height: i64) {
+        let mut genesis = GenesisDoc::from_json(GENESIS.as_bytes()).unwrap();
+        let mut state = make_genesis_state(&mut genesis).unwrap();
+        state.last_block_height = height;
+        let db = RocksDb::open(home.0.join("data/state")).unwrap();
+        StateStore::new(db).save(&state).unwrap();
+    }
+
+    fn write_block_height(home: &TempHome, base: i64, height: i64) {
+        let db = RocksDb::open(home.0.join("data/blockstore")).unwrap();
+        // `tendermint.store.BlockStoreState`: field 1 base, field 2 height, both varints.
+        let bytes = [
+            0x08,
+            u8::try_from(base).unwrap(),
+            0x10,
+            u8::try_from(height).unwrap(),
+        ];
+        db.set_sync(b"blockStore", &bytes).unwrap();
     }
 }
