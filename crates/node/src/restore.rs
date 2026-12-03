@@ -1,5 +1,5 @@
-//! Restore path after wipe: fetch a peer summary over RPC, then stop until
-//! write and state install exist.
+//! Restore path after wipe: fetch a peer summary over RPC, write `SH:` / `SB:`,
+//! then stop until state install exists.
 //!
 //! The start-mode choice lives in `node`.
 
@@ -7,16 +7,17 @@ use std::fs::{self, OpenOptions};
 use std::io::{self, Write};
 use std::path::Path;
 
-use eld_tendermint_config::load_home;
+use eld_tendermint_config::{Config, load_home};
 use eld_tendermint_p2p::NodeKey;
-use eld_tendermint_types::{Level, log_line};
+use eld_tendermint_store::{BlockStore, RocksDb};
+use eld_tendermint_types::{Level, SummaryBody, SummaryHeader, log_line};
 
 use crate::error::{Error, fail};
 use crate::summary_fetch::fetch_verified_summary;
 
 /// Wipe residual chain data, fetch a verified summary header and body from a
-/// peer over RPC, then stop. Writing the summary and building `PreparedNode`
-/// are not implemented yet.
+/// peer over RPC, write them into the blockstore, then stop. Building
+/// `PreparedNode` (state install) is not implemented yet.
 pub(crate) fn prepare_restore(home: &Path) -> Error {
     log_line(Level::Info, "main", "restore path entered", &[]);
     let config = match load_home(home) {
@@ -54,11 +55,39 @@ pub(crate) fn prepare_restore(home: &Path) -> Error {
             Ok(pair) => pair,
             Err(err) => return err,
         };
+    if let Err(err) = write_fetched_summary(&config, &header, &body) {
+        return err;
+    }
     Error::new(format!(
-        "restore stopped after summary fetch (end_height={}, body_bytes={}): summary write and state install are not implemented",
+        "restore stopped after summary write (end_height={}, body_bytes={}): state install is not implemented",
         header.end_height,
         body.state_snapshot.len()
     ))
+}
+
+/// Open the post-wipe blockstore and persist `SH:` / `SB:` with one sync write.
+fn write_fetched_summary(
+    config: &Config,
+    header: &SummaryHeader,
+    body: &SummaryBody,
+) -> Result<(), Error> {
+    let db_dir = config.db_dir();
+    fs::create_dir_all(&db_dir).map_err(fail)?;
+    let db = RocksDb::open(db_dir.join("blockstore")).map_err(fail)?;
+    let store = BlockStore::new(db);
+    store.save_summary(header, body).map_err(fail)?;
+    let end_height = header.end_height.to_string();
+    let body_bytes = body.state_snapshot.len().to_string();
+    log_line(
+        Level::Info,
+        "main",
+        "restore summary written",
+        &[
+            ("end_height", end_height.as_str()),
+            ("body_bytes", body_bytes.as_str()),
+        ],
+    );
+    Ok(())
 }
 
 fn read_if_file(path: &Path) -> Result<Option<Vec<u8>>, Error> {
@@ -114,10 +143,16 @@ mod tests {
     use std::sync::{Arc, Mutex, MutexGuard};
     use std::time::{SystemTime, UNIX_EPOCH};
 
+    use eld_tendermint_config::load_home;
+    use eld_tendermint_crypto::{PrivKey, sum};
     use eld_tendermint_privval::FilePV;
-    use eld_tendermint_types::set_log_capture;
+    use eld_tendermint_store::{BlockStore, RocksDb};
+    use eld_tendermint_types::{
+        ConsensusParams, Hash, PartSetHeader, SummaryBody, SummaryHeader, SummaryInput, Validator,
+        ValidatorSet, set_log_capture,
+    };
 
-    use super::prepare_restore;
+    use super::{prepare_restore, write_fetched_summary};
 
     fn lock() -> MutexGuard<'static, ()> {
         crate::node::LOG_TEST_LOCK
@@ -211,7 +246,7 @@ mod tests {
         let message = err.to_string();
         assert!(
             message.contains("restore summary fetch failed: no peers")
-                || message.contains("summary write and state install are not implemented"),
+                || message.contains("state install is not implemented"),
             "{message}"
         );
         assert!(!blockstore.exists());
@@ -229,5 +264,57 @@ mod tests {
         assert_eq!(pv.last_sign_state.height, 15);
         assert_eq!(pv.last_sign_state.round, 2);
         assert_eq!(pv.last_sign_state.step, 3);
+    }
+
+    fn sample_summary() -> (SummaryHeader, SummaryBody) {
+        let key = PrivKey::generate();
+        let pub_key = key.public_key().unwrap();
+        let validator = Validator::new(pub_key, 10);
+        let validators = ValidatorSet::new(vec![validator]).unwrap();
+        let body = SummaryBody {
+            state_snapshot: b"snapshot-bytes".to_vec(),
+        };
+        let header = SummaryHeader::build(
+            SummaryInput {
+                end_height: 40,
+                last_block_id: eld_tendermint_types::BlockId {
+                    hash: sum(b"block").to_vec(),
+                    part_set_header: PartSetHeader {
+                        total: 1,
+                        hash: sum(b"parts").to_vec(),
+                    },
+                },
+                last_results_hash: Hash::from_array(sum(b"results")),
+                app_hash: Hash::from_array(sum(b"app")),
+                last_height_validators_changed: 1,
+                last_height_consensus_params_changed: 1,
+                validators: validators.copy(),
+                next_validators: validators,
+                consensus_params: ConsensusParams::default_params(),
+            },
+            &body.state_snapshot,
+        )
+        .unwrap();
+        (header, body)
+    }
+
+    #[test]
+    fn write_fetched_summary_persists_header_and_body() {
+        let home = TempHome::new("write-summary");
+        let _ = eld_tendermint_p2p::NodeKey::load_or_gen(home.0.join("config/node_key.json"));
+        fs::write(
+            home.0.join("config/genesis.json"),
+            br#"{"genesis_time":"2020-01-01T00:00:00Z","chain_id":"restore-test","initial_height":"1","validators":[]}"#,
+        )
+        .unwrap();
+        let config = load_home(&home.0).unwrap();
+        let (header, body) = sample_summary();
+
+        write_fetched_summary(&config, &header, &body).expect("write summary");
+
+        let db = RocksDb::open(config.db_dir().join("blockstore")).unwrap();
+        let store = BlockStore::new(db);
+        assert_eq!(store.load_summary_header().as_ref(), Some(&header));
+        assert_eq!(store.load_summary_body().as_ref(), Some(&body));
     }
 }
