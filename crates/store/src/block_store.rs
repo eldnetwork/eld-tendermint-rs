@@ -322,7 +322,7 @@ impl<D: Db> BlockStore<D> {
     /// Writes `SH:` and `SB:` as protobuf. A later save replaces both values.
     ///
     /// The block-store base and height are left as they are. [`Self::prune_blocks`]
-    /// is what moves the base.
+    /// is what moves the base. After restore, call [`Self::install_summary_anchor`].
     ///
     /// # Errors
     ///
@@ -343,6 +343,30 @@ impl<D: Db> BlockStore<D> {
         if let Err(err) = self.db.write_sync(&batch) {
             panic!("block store db set {}: {err}", key_text(SUMMARY_HEADER_KEY));
         }
+        Ok(())
+    }
+
+    /// Sets height to `end_height` and base to `end_height + 1` after a restore summary.
+    ///
+    /// No block rows are stored. The next [`Self::save_block`] must be
+    /// `end_height + 1`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::InvalidSummary`] wrapping a zero-height error when
+    /// `end_height` is not positive.
+    pub fn install_summary_anchor(&self, end_height: i64) -> Result<(), Error> {
+        if end_height <= 0 {
+            return Err(Error::InvalidSummary(
+                eld_tendermint_types::Error::ZeroHeight,
+            ));
+        }
+        {
+            let mut state = self.state.lock().ensured("block store state lock");
+            state.height = end_height;
+            state.base = end_height + 1;
+        }
+        self.save_state();
         Ok(())
     }
 

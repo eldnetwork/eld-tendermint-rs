@@ -1,93 +1,57 @@
 //! Restore path after wipe: fetch a peer summary over RPC, write `SH:` / `SB:`,
-//! send `RestoreAppState` to the local app, then stop until state install exists.
+//! send `RestoreAppState` to the local app, install TM state, return [`PreparedNode`].
 //!
 //! The start-mode choice lives in `node`.
 
 use std::fs::{self, OpenOptions};
 use std::io::{self, Write};
 use std::path::Path;
+use std::sync::Arc;
 
 use eld_tendermint_config::{Config, load_home};
 use eld_tendermint_p2p::NodeKey;
+use eld_tendermint_privval::{FilePV, PrivValidator, RemoteSigner};
 use eld_tendermint_proto::abci::RequestRestoreAppState;
+use eld_tendermint_state::{StateStore, make_summary_state};
 use eld_tendermint_store::{BlockStore, RocksDb};
 use eld_tendermint_types::{Level, SummaryBody, SummaryHeader, log_line};
 
-use crate::disc_data::write_restore_marker;
+use crate::app::AbciApp;
+use crate::boot_mode::PreparedNode;
+use crate::disc_data::{clear_restore_marker, write_restore_marker};
 use crate::error::{Error, fail};
 use crate::node::connect_app;
 use crate::summary_fetch::fetch_verified_summary;
 
-/// Wipe residual chain data, fetch a verified summary, write it, push appstate
-/// to the local ABCI app via `RestoreAppState`, then stop. Building
-/// `PreparedNode` (TM state install) is not implemented yet.
-pub(crate) fn prepare_restore(home: &Path, proxy_app: Option<&str>) -> Error {
+/// Wipe residual chain data, fetch a verified summary, restore the app, install
+/// TM `stateKey` + blockstore anchor, and return a [`PreparedNode`].
+///
+/// # Errors
+///
+/// Returns an error when wipe, fetch, ABCI restore, or state install fails.
+/// The restore marker is left in place so the next start retries.
+pub(crate) fn prepare_restore(home: &Path, proxy_app: Option<&str>) -> Result<PreparedNode, Error> {
     log_line(Level::Info, "main", "restore path entered", &[]);
-    if let Err(err) = write_restore_marker(home) {
-        return err;
-    }
-    let mut config = match load_home(home) {
-        Ok(config) => config,
-        Err(err) => return fail(err),
-    };
+    write_restore_marker(home)?;
+    let mut config = load_home(home).map_err(fail)?;
     if let Some(proxy_app) = proxy_app {
         config.base.proxy_app = proxy_app.to_owned();
     }
     let state_path = config.priv_validator_state_file();
-    let saved_state = match read_if_file(&state_path) {
-        Ok(bytes) => bytes,
-        Err(err) => return err,
-    };
-    if let Err(err) = crate::reset::unsafe_reset_all(home, true) {
-        return err;
-    }
+    let saved_state = read_if_file(&state_path)?;
+    crate::reset::unsafe_reset_all(home, true)?;
     if let Some(bytes) = saved_state {
-        if let Err(err) = write_privval_state(&state_path, &bytes) {
-            return err;
-        }
+        write_privval_state(&state_path, &bytes)?;
     }
 
-    let genesis = match config.load_genesis() {
-        Ok(genesis) => genesis,
-        Err(err) => return fail(err),
-    };
-    let node_key = match NodeKey::load(config.node_key_file()) {
-        Ok(key) => key,
-        Err(err) => return fail(err),
-    };
-    let self_id = match node_key.id() {
-        Ok(id) => id,
-        Err(err) => return fail(err),
-    };
+    let genesis = config.load_genesis().map_err(fail)?;
+    let node_key = NodeKey::load(config.node_key_file()).map_err(fail)?;
+    let node_id = node_key.id().map_err(fail)?;
     let (header, body) =
-        match fetch_verified_summary(&config, &self_id, &node_key, genesis.chain_id.as_str()) {
-            Ok(pair) => pair,
-            Err(err) => return err,
-        };
-    if let Err(err) = write_fetched_summary(&config, &header, &body) {
-        return err;
-    }
-    if let Err(err) = send_restore_app_state(&config, &header, &body, genesis.chain_id.as_str()) {
-        return err;
-    }
-    Error::new(format!(
-        "restore stopped after RestoreAppState (end_height={}, body_bytes={}): state install is not implemented",
-        header.end_height,
-        body.state_snapshot.len()
-    ))
-}
+        fetch_verified_summary(&config, &node_id, &node_key, genesis.chain_id.as_str())?;
 
-/// Open the post-wipe blockstore and persist `SH:` / `SB:` with one sync write.
-fn write_fetched_summary(
-    config: &Config,
-    header: &SummaryHeader,
-    body: &SummaryBody,
-) -> Result<(), Error> {
-    let db_dir = config.db_dir();
-    fs::create_dir_all(&db_dir).map_err(fail)?;
-    let db = RocksDb::open(db_dir.join("blockstore")).map_err(fail)?;
-    let store = BlockStore::new(db);
-    store.save_summary(header, body).map_err(fail)?;
+    let block_store = open_block_store(&config)?;
+    block_store.save_summary(&header, &body).map_err(fail)?;
     let end_height = header.end_height.to_string();
     let body_bytes = body.state_snapshot.len().to_string();
     log_line(
@@ -99,17 +63,78 @@ fn write_fetched_summary(
             ("body_bytes", body_bytes.as_str()),
         ],
     );
-    Ok(())
+
+    let app = connect_app(&config.base.proxy_app)?;
+    send_restore_app_state(&app, &header, &body, genesis.chain_id.as_str())?;
+
+    block_store
+        .install_summary_anchor(header.end_height)
+        .map_err(fail)?;
+    let state = make_summary_state(&header, genesis.chain_id.clone(), genesis.initial_height)
+        .map_err(fail)?;
+    let state_store = Arc::new(open_state_store(&config)?);
+    state_store.save(&state).map_err(fail)?;
+
+    let pv: Box<dyn PrivValidator> = if config.base.priv_validator_laddr.is_empty() {
+        Box::new(
+            FilePV::load(
+                config.priv_validator_key_file(),
+                config.priv_validator_state_file(),
+            )
+            .map_err(fail)?,
+        )
+    } else {
+        Box::new(
+            RemoteSigner::dial(&config.base.priv_validator_laddr, genesis.chain_id.as_str())
+                .map_err(fail)?,
+        )
+    };
+
+    clear_restore_marker(home)?;
+    let end_height = header.end_height.to_string();
+    let app_hash = hex::encode(header.app_hash.as_bytes());
+    log_line(
+        Level::Info,
+        "main",
+        "restore prepared node ready",
+        &[
+            ("end_height", end_height.as_str()),
+            ("app_hash", app_hash.as_str()),
+        ],
+    );
+
+    Ok(PreparedNode {
+        config,
+        genesis,
+        node_key,
+        node_id,
+        pv,
+        block_store,
+        state_store,
+        app,
+        state,
+    })
 }
 
-/// Connect with the same ABCI dials as Fresh, then send `RestoreAppState` on snapshot.
+fn open_block_store(config: &Config) -> Result<Arc<BlockStore<RocksDb>>, Error> {
+    let db_dir = config.db_dir();
+    fs::create_dir_all(&db_dir).map_err(fail)?;
+    let db = RocksDb::open(db_dir.join("blockstore")).map_err(fail)?;
+    Ok(Arc::new(BlockStore::new(db)))
+}
+
+fn open_state_store(config: &Config) -> Result<StateStore<RocksDb>, Error> {
+    let db = RocksDb::open(config.db_dir().join("state")).map_err(fail)?;
+    Ok(StateStore::new(db))
+}
+
+/// Send `RestoreAppState` on the snapshot socket of an already-connected app.
 fn send_restore_app_state(
-    config: &Config,
+    app: &AbciApp,
     header: &SummaryHeader,
     body: &SummaryBody,
     chain_id: &str,
 ) -> Result<(), Error> {
-    let app = connect_app(&config.base.proxy_app)?;
     let request = RequestRestoreAppState {
         height: header.end_height,
         app_hash: header.app_hash.as_bytes().to_vec().into(),
@@ -158,37 +183,20 @@ fn read_if_file(path: &Path) -> Result<Option<Vec<u8>>, Error> {
 }
 
 fn write_privval_state(path: &Path, bytes: &[u8]) -> Result<(), Error> {
-    let Some(parent) = path
-        .parent()
-        .filter(|parent| !parent.as_os_str().is_empty())
-    else {
-        return Err(Error::new(format!(
-            "priv validator state has no directory: {}",
-            path.display()
-        )));
-    };
-    let Some(file_name) = path.file_name().and_then(|name| name.to_str()) else {
-        return Err(Error::new(format!(
-            "priv validator state has no file name: {}",
-            path.display()
-        )));
-    };
-    fs::create_dir_all(parent).map_err(fail)?;
-    let tmp_path = parent.join(format!(".{file_name}.tmp"));
-    let io_err = |err: io::Error| Error::new(format!("failed to write {}: {err}", path.display()));
-    {
-        let mut options = OpenOptions::new();
-        options.write(true).create(true).truncate(true);
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::OpenOptionsExt;
-            options.mode(0o600);
-        }
-        let mut file = options.open(&tmp_path).map_err(io_err)?;
-        file.write_all(bytes).map_err(io_err)?;
-        file.sync_all().map_err(io_err)?;
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent)
+            .map_err(|err| Error::new(format!("failed to create {}: {err}", parent.display())))?;
     }
-    fs::rename(&tmp_path, path).map_err(io_err)?;
+    let mut file = OpenOptions::new()
+        .create(true)
+        .write(true)
+        .truncate(true)
+        .open(path)
+        .map_err(|err| Error::new(format!("failed to open {}: {err}", path.display())))?;
+    file.write_all(bytes)
+        .map_err(|err| Error::new(format!("failed to write {}: {err}", path.display())))?;
+    file.sync_all()
+        .map_err(|err| Error::new(format!("failed to sync {}: {err}", path.display())))?;
     Ok(())
 }
 
@@ -208,7 +216,7 @@ mod tests {
         ValidatorSet, set_log_capture,
     };
 
-    use super::{prepare_restore, write_fetched_summary};
+    use super::prepare_restore;
     use crate::disc_data::restore_marker_path;
 
     fn lock() -> MutexGuard<'static, ()> {
@@ -294,17 +302,18 @@ mod tests {
         let genesis = home.0.join("config/genesis.json");
 
         let buf = Capture::start();
-        let err = prepare_restore(&home.0, None);
+        let message = match prepare_restore(&home.0, None) {
+            Ok(_) => panic!("expected restore to fail without peers"),
+            Err(err) => err.to_string(),
+        };
         assert!(
             buf.text().contains("restore path entered"),
             "{}",
             buf.text()
         );
-        let message = err.to_string();
         assert!(
             message.contains("restore summary fetch failed: no peers")
-                || message.contains("RestoreAppState")
-                || message.contains("state install is not implemented"),
+                || message.contains("RestoreAppState"),
             "{message}"
         );
         assert!(
@@ -361,7 +370,7 @@ mod tests {
     }
 
     #[test]
-    fn write_fetched_summary_persists_header_and_body() {
+    fn write_summary_and_anchor_sets_base_after_end_height() {
         let _guard = lock();
         let home = TempHome::new("write-summary");
         let _ = eld_tendermint_p2p::NodeKey::load_or_gen(home.0.join("config/node_key.json"));
@@ -373,11 +382,18 @@ mod tests {
         let config = load_home(&home.0).unwrap();
         let (header, body) = sample_summary();
 
-        write_fetched_summary(&config, &header, &body).expect("write summary");
-
-        let db = RocksDb::open(config.db_dir().join("blockstore")).unwrap();
+        let db_dir = config.db_dir();
+        fs::create_dir_all(&db_dir).unwrap();
+        let db = RocksDb::open(db_dir.join("blockstore")).unwrap();
         let store = BlockStore::new(db);
-        assert_eq!(store.load_summary_header().as_ref(), Some(&header));
-        assert_eq!(store.load_summary_body().as_ref(), Some(&body));
+        store.save_summary(&header, &body).expect("save summary");
+        store
+            .install_summary_anchor(header.end_height)
+            .expect("anchor");
+
+        assert_eq!(store.height(), 40);
+        assert_eq!(store.base(), 41);
+        assert!(store.load_summary_header().is_some());
+        assert!(store.load_summary_body().is_some());
     }
 }

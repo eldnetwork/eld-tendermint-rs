@@ -1513,7 +1513,7 @@ fn residual_blockstore_selects_restore_and_exits() {
     assert!(
         stderr.contains("restore summary fetch failed")
             || stderr.contains("RestoreAppState")
-            || stderr.contains("state install is not implemented"),
+            || stderr.contains("ABCI connection failed"),
         "{stderr}"
     );
     assert!(!blockstore.exists());

@@ -21,8 +21,8 @@ use crate::error::Error;
 #[allow(clippy::large_enum_variant)]
 pub(crate) enum BootMode {
     Fresh,
-    /// Residual chain data on disc. Wipes, fetches a summary over RPC from a
-    /// peer, then returns an error until write and state install exist.
+    /// Residual chain data on disc. Wipes, fetches a summary, restores the app,
+    /// installs TM state, and becomes [`BootMode::Running`].
     Restore,
     Running(PreparedNode),
 }

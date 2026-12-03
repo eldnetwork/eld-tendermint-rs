@@ -42,7 +42,6 @@ pub(crate) fn write_restore_marker(home: &Path) -> Result<(), Error> {
 /// # Errors
 ///
 /// Returns an error when an existing marker cannot be removed.
-#[allow(dead_code)] // Cleared when prepare_restore returns PreparedNode.
 pub(crate) fn clear_restore_marker(home: &Path) -> Result<(), Error> {
     let path = restore_marker_path(home);
     match fs::remove_file(&path) {

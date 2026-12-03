@@ -111,7 +111,7 @@ fn boot(home: &Path, proxy_app: Option<&str>) -> Result<NodeProcess, Error> {
     loop {
         mode = match mode {
             BootMode::Fresh => BootMode::Running(prepare_fresh(home, proxy_app)?),
-            BootMode::Restore => return Err(prepare_restore(home, proxy_app)),
+            BootMode::Restore => BootMode::Running(prepare_restore(home, proxy_app)?),
             BootMode::Running(prepared) => return start_from_existing_state(prepared),
         };
     }
