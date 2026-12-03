@@ -21,8 +21,8 @@ use crate::error::Error;
 #[allow(clippy::large_enum_variant)]
 pub(crate) enum BootMode {
     Fresh,
-    /// Only when `ELD_TM_FORCE_RESTORE` is set. The stub wipes, then returns an
-    /// error. Summary fetch and state install are not implemented.
+    /// Residual chain data on disc. Wipes, fetches a summary over RPC from a
+    /// peer, then returns an error until write and state install exist.
     Restore,
     Running(PreparedNode),
 }
@@ -50,28 +50,17 @@ pub(crate) struct PreparedNode {
     pub(crate) state: State,
 }
 
-/// `ELD_TM_FORCE_RESTORE`. `1` or `true` selects Restore. Otherwise startup uses Fresh.
-pub(crate) const FORCE_RESTORE_ENV: &str = "ELD_TM_FORCE_RESTORE";
-
-/// Scans the home and logs what was found. The returned mode ignores that
-/// disc data: Fresh unless `force_restore` is set. Detection will drive the
-/// return value once Restore can wipe, fetch a summary, and install state.
+/// Scans the home and selects Fresh or Restore.
 ///
-/// Reading the home does not create a database. Never returns
-/// [`BootMode::Running`]. The caller reads [`FORCE_RESTORE_ENV`] and passes it
-/// as `force_restore`.
+/// Restore when residual chain data is present. Reading the home does not
+/// create a database. Never returns [`BootMode::Running`].
 ///
 /// # Errors
 ///
 /// Returns an error when the home config cannot be loaded.
-pub(crate) fn detect_boot_mode(home: &Path, force_restore: bool) -> Result<BootMode, Error> {
+pub(crate) fn detect_boot_mode(home: &Path) -> Result<BootMode, Error> {
     let findings = DiscDataFinder::new(home).run()?;
-    let detected = if findings.suggests_restore() {
-        BootMode::Restore
-    } else {
-        BootMode::Fresh
-    };
-    let using = if force_restore {
+    let mode = if findings.suggests_restore() {
         BootMode::Restore
     } else {
         BootMode::Fresh
@@ -82,18 +71,10 @@ pub(crate) fn detect_boot_mode(home: &Path, force_restore: bool) -> Result<BootM
         "main",
         "detected boot mode",
         &[
-            ("detected", detected.label()),
-            ("using", using.label()),
+            ("detected", mode.label()),
+            ("using", mode.label()),
             ("residual", text.as_str()),
         ],
     );
-    Ok(using)
-}
-
-/// Reads [`FORCE_RESTORE_ENV`]. True when the value is `1` or `true`.
-pub(crate) fn check_force_restore() -> bool {
-    std::env::var(FORCE_RESTORE_ENV).is_ok_and(|value| {
-        let value = value.trim();
-        value == "1" || value.eq_ignore_ascii_case("true")
-    })
+    Ok(mode)
 }

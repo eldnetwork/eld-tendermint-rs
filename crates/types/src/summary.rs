@@ -167,7 +167,12 @@ impl SummaryHeader {
         Ok(Hash::from_array(sum(&proto.encode_to_vec())))
     }
 
-    fn check(&self) -> Result<(), Error> {
+    /// Checks hashes, `end_height`, and nested sets/params.
+    ///
+    /// # Errors
+    ///
+    /// Returns a zero-height, incomplete block id, set, params, or hash mismatch error.
+    pub fn check(&self) -> Result<(), Error> {
         if self.end_height == 0 {
             return Err(Error::ZeroHeight);
         }

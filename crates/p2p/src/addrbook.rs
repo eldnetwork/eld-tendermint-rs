@@ -29,6 +29,14 @@ pub struct KnownAddress {
     pub last_ban_time: Time,
 }
 
+impl KnownAddress {
+    /// True when `bucket_type` is old (`0x02`), as set by [`AddrBook::mark_good`].
+    #[must_use]
+    pub fn is_good(&self) -> bool {
+        self.bucket_type == BUCKET_OLD
+    }
+}
+
 /// Addresses saved in `addrbook.json`.
 #[derive(Clone, Debug)]
 pub struct AddrBook {

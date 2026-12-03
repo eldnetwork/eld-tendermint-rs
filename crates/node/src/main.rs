@@ -14,6 +14,7 @@ mod rest;
 mod restore;
 mod rpc;
 mod rpc_json;
+mod summary_fetch;
 mod wait;
 mod ws;
 

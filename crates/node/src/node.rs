@@ -37,7 +37,7 @@ use eld_tendermint_store::{BlockStore, RocksDb};
 use eld_tendermint_types::{BLOCK_PROTOCOL, Level, log_line, upper_hex};
 
 use crate::app::{AbciApp, info_request};
-use crate::boot_mode::{BootMode, PreparedNode, check_force_restore, detect_boot_mode};
+use crate::boot_mode::{BootMode, PreparedNode, detect_boot_mode};
 use crate::error::{Error, fail};
 use crate::restore::prepare_restore;
 use crate::rpc::NodeStatus;
@@ -107,8 +107,7 @@ impl Drop for NodeProcess {
 }
 
 fn boot(home: &Path, proxy_app: Option<&str>) -> Result<NodeProcess, Error> {
-    let force_restore = check_force_restore();
-    let mut mode = detect_boot_mode(home, force_restore)?;
+    let mut mode = detect_boot_mode(home)?;
     loop {
         mode = match mode {
             BootMode::Fresh => BootMode::Running(prepare_fresh(home, proxy_app)?),
@@ -868,7 +867,7 @@ mod tests {
     }"#;
 
     #[test]
-    fn empty_home_is_fresh_until_forced() {
+    fn empty_home_is_fresh() {
         let _guard = lock();
         let home = TempHome::new("empty");
         let pv = FilePV::load_or_gen_file_pv(
@@ -884,17 +883,13 @@ mod tests {
                 .suggests_restore()
         );
         assert!(matches!(
-            detect_boot_mode(&home.0, false).unwrap(),
+            detect_boot_mode(&home.0).unwrap(),
             BootMode::Fresh
-        ));
-        assert!(matches!(
-            detect_boot_mode(&home.0, true).unwrap(),
-            BootMode::Restore
         ));
     }
 
     #[test]
-    fn residual_data_is_logged_and_still_starts_fresh() {
+    fn residual_data_selects_restore() {
         let _guard = lock();
         let home = TempHome::new("residual");
         write_state(&home, 7);
@@ -906,12 +901,12 @@ mod tests {
         fs::create_dir_all(home.0.join("data/evidence.db")).unwrap();
 
         let buf = Capture::start();
-        let mode = detect_boot_mode(&home.0, false).unwrap();
+        let mode = detect_boot_mode(&home.0).unwrap();
 
-        assert!(matches!(mode, BootMode::Fresh));
+        assert!(matches!(mode, BootMode::Restore));
         let text = buf.text();
         assert!(
-            text.contains("detected=restore") && text.contains("using=fresh"),
+            text.contains("detected=restore") && text.contains("using=restore"),
             "{text}"
         );
         assert!(text.contains("marker"), "{text}");
@@ -923,7 +918,7 @@ mod tests {
     }
 
     #[test]
-    fn goleveldb_blockstore_is_residual_and_still_fresh() {
+    fn goleveldb_blockstore_selects_restore() {
         let _guard = lock();
         let home = TempHome::new("golevel");
         let dir = home.0.join("data/blockstore");
@@ -933,11 +928,11 @@ mod tests {
         fs::write(dir.join("000001.ldb"), b"x").unwrap();
 
         let buf = Capture::start();
-        let mode = detect_boot_mode(&home.0, false).unwrap();
-        assert!(matches!(mode, BootMode::Fresh));
+        let mode = detect_boot_mode(&home.0).unwrap();
+        assert!(matches!(mode, BootMode::Restore));
         let text = buf.text();
         assert!(text.contains("detected=restore"), "{text}");
-        assert!(text.contains("using=fresh"), "{text}");
+        assert!(text.contains("using=restore"), "{text}");
         assert!(text.contains("blockstore-unreadable"), "{text}");
     }
 

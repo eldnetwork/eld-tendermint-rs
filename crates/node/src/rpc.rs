@@ -82,6 +82,7 @@ pub(crate) fn dispatch(request: &Value, status: &NodeStatus) -> Value {
         "block" => rpc_block(&id, request, status),
         "commit" => rpc_commit(&id, request, status),
         "summary" => rpc_summary(&id, status),
+        "summary_body" => rpc_summary_body(&id, status),
         "tx" => rpc_tx(&id, request, status),
         "tx_search" => rpc_tx_search(&id, request, status),
         "content_push" => content_push(&id, request, status),
@@ -828,6 +829,18 @@ fn rpc_summary(id: &Value, status: &NodeStatus) -> Value {
     rpc_result(
         id.clone(),
         rpc_json::to_json(&rpc_json::RpcSummaryHeader::from_summary_header(&header)),
+    )
+}
+
+/// Current summary body snapshot bytes. Parameters are ignored. Missing `SB:` is
+/// `summary body not found`. The result is `{ "state_snapshot": "<base64>" }`.
+fn rpc_summary_body(id: &Value, status: &NodeStatus) -> Value {
+    let Some(body) = status.block_store.load_summary_body() else {
+        return internal_message(id, "summary body not found");
+    };
+    rpc_result(
+        id.clone(),
+        serde_json::json!({ "state_snapshot": b64(&body.state_snapshot) }),
     )
 }
 

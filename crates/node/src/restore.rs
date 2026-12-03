@@ -1,23 +1,22 @@
-//! Restore stub. The start-mode choice lives in `node`.
+//! Restore path after wipe: fetch a peer summary over RPC, then stop until
+//! write and state install exist.
 //!
-//! This wipes chain data, puts the previous privval height back, and returns
-//! an error. Summary fetch and state install are not implemented.
+//! The start-mode choice lives in `node`.
 
 use std::fs::{self, OpenOptions};
 use std::io::{self, Write};
 use std::path::Path;
 
 use eld_tendermint_config::load_home;
+use eld_tendermint_p2p::NodeKey;
 use eld_tendermint_types::{Level, log_line};
 
 use crate::error::{Error, fail};
+use crate::summary_fetch::fetch_verified_summary;
 
-/// Wipe residual chain data and stop.
-///
-/// Uses `unsafe-reset-all` with the address book kept. The privval state file
-/// from before the wipe is written back, so a later start still has the old
-/// height. Summary fetch and state install do not exist yet, so this always
-/// returns an error after a successful wipe.
+/// Wipe residual chain data, fetch a verified summary header and body from a
+/// peer over RPC, then stop. Writing the summary and building `PreparedNode`
+/// are not implemented yet.
 pub(crate) fn prepare_restore(home: &Path) -> Error {
     log_line(Level::Info, "main", "restore path entered", &[]);
     let config = match load_home(home) {
@@ -37,7 +36,29 @@ pub(crate) fn prepare_restore(home: &Path) -> Error {
             return err;
         }
     }
-    Error::new("restore stopped after wipe: summary fetch and state install are not implemented")
+
+    let genesis = match config.load_genesis() {
+        Ok(genesis) => genesis,
+        Err(err) => return fail(err),
+    };
+    let node_key = match NodeKey::load(config.node_key_file()) {
+        Ok(key) => key,
+        Err(err) => return fail(err),
+    };
+    let self_id = match node_key.id() {
+        Ok(id) => id,
+        Err(err) => return fail(err),
+    };
+    let (header, body) =
+        match fetch_verified_summary(&config, &self_id, &node_key, genesis.chain_id.as_str()) {
+            Ok(pair) => pair,
+            Err(err) => return err,
+        };
+    Error::new(format!(
+        "restore stopped after summary fetch (end_height={}, body_bytes={}): summary write and state install are not implemented",
+        header.end_height,
+        body.state_snapshot.len()
+    ))
 }
 
 fn read_if_file(path: &Path) -> Result<Option<Vec<u8>>, Error> {
@@ -163,13 +184,22 @@ mod tests {
         pv.last_sign_state.round = 2;
         pv.last_sign_state.step = 3;
         pv.save_state().unwrap();
+        let _ = eld_tendermint_p2p::NodeKey::load_or_gen(home.0.join("config/node_key.json"));
+        fs::write(
+            home.0.join("config/genesis.json"),
+            br#"{"genesis_time":"2020-01-01T00:00:00Z","chain_id":"restore-test","initial_height":"1","validators":[]}"#,
+        )
+        .unwrap();
         let blockstore = home.0.join("data/blockstore");
         fs::create_dir_all(&blockstore).unwrap();
         fs::write(blockstore.join("IDENTITY"), b"rocks").unwrap();
         fs::write(home.0.join("data/cs.wal"), b"wal").unwrap();
-        fs::write(home.0.join("config/addrbook.json"), b"{\"key\":\"keep\"}\n").unwrap();
+        fs::write(
+            home.0.join("config/addrbook.json"),
+            b"{\"key\":\"keep\",\"addrs\":[]}\n",
+        )
+        .unwrap();
         let genesis = home.0.join("config/genesis.json");
-        fs::write(&genesis, b"{}\n").unwrap();
 
         let buf = Capture::start();
         let err = prepare_restore(&home.0);
@@ -178,17 +208,19 @@ mod tests {
             "{}",
             buf.text()
         );
-        assert_eq!(
-            err.to_string(),
-            "restore stopped after wipe: summary fetch and state install are not implemented"
+        let message = err.to_string();
+        assert!(
+            message.contains("restore summary fetch failed: no peers")
+                || message.contains("summary write and state install are not implemented"),
+            "{message}"
         );
         assert!(!blockstore.exists());
         assert!(!home.0.join("data/cs.wal").exists());
         assert_eq!(
             fs::read(home.0.join("config/addrbook.json")).unwrap(),
-            b"{\"key\":\"keep\"}\n"
+            b"{\"key\":\"keep\",\"addrs\":[]}\n"
         );
-        assert_eq!(fs::read(&genesis).unwrap(), b"{}\n");
+        assert!(genesis.exists());
         let pv = FilePV::load(
             home.0.join("config/priv_validator_key.json"),
             home.0.join("data/priv_validator_state.json"),

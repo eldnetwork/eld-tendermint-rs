@@ -117,6 +117,15 @@ fn status_health_and_unknown_method() {
     assert_eq!(summary["error"]["data"], "summary not found");
     assert!(summary.get("result").is_none());
 
+    let (_code, _headers, summary_body) = post(
+        &addr,
+        r#"{"jsonrpc":"2.0","id":1,"method":"summary_body","params":{}}"#,
+    );
+    assert_eq!(summary_body["error"]["code"], -32603);
+    assert_eq!(summary_body["error"]["message"], "Internal error");
+    assert_eq!(summary_body["error"]["data"], "summary body not found");
+    assert!(summary_body.get("result").is_none());
+
     let (_code, _headers, unknown) =
         post(&addr, r#"{"jsonrpc":"2.0","id":1,"method":"subscribe"}"#);
     assert_eq!(unknown["error"]["code"], -32601);
@@ -275,7 +284,7 @@ skip_timeout_commit = true
 }
 
 #[test]
-fn tx_and_tx_search_survive_restart() {
+fn tx_and_tx_search_then_restart_enters_restore() {
     let home = TestHome::new("tx-index");
     let proxy = stub_abci();
     let consensus = "\
@@ -322,15 +331,6 @@ skip_timeout_commit = true
         base64::engine::general_purpose::STANDARD.encode(tx)
     );
     assert!(found["result"].get("proof").is_none());
-    drop(node);
-
-    let mut node = NodeChild::spawn(&home.path);
-    let addr = node.rpc_addr();
-    let (_code, _headers, found) = post(&addr, &tx_by_hash(&hash));
-    assert!(found.get("error").is_none(), "{found}");
-    assert_eq!(found["result"]["hash"], hash);
-    assert_eq!(found["result"]["height"], height);
-    assert_eq!(found["result"]["index"], 0);
 
     // Height 1 is often empty: the proposer builds it before this RPC call arrives.
     let query = format!(
@@ -359,6 +359,18 @@ skip_timeout_commit = true
     assert_eq!(tag["error"]["code"], -32603);
     assert_eq!(tag["error"]["message"], "Internal error");
     assert_eq!(tag["error"]["data"], "tag app.creator is not supported");
+
+    // Residual data selects Restore; restore still exits before the node serves RPC.
+    drop(node);
+    let mut again = NodeChild::spawn(&home.path);
+    let status = again.wait_exit();
+    assert!(
+        !status.success(),
+        "restart with residual data should exit restore"
+    );
+    let stderr = again.stderr();
+    assert!(stderr.contains("using=restore"), "{stderr}");
+    assert!(stderr.contains("restore path entered"), "{stderr}");
 }
 
 fn tx_by_hash(hash: &str) -> String {
@@ -1084,7 +1096,6 @@ impl NodeChild {
             .arg("start")
             .arg("--home")
             .arg(home)
-            .env_remove("ELD_TM_FORCE_RESTORE")
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .spawn()
@@ -1249,11 +1260,19 @@ fn fresh_start_logs_handshake_and_init_chain_once() {
     assert!(stderr.contains("ABCI Handshake"), "{stderr}");
     assert!(stderr.contains("InitChain"), "{stderr}");
     assert!(stderr.contains(&format!("chain_id={CHAIN_ID}")), "{stderr}");
+    assert!(stderr.contains("using=fresh"), "{stderr}");
 
+    // After the first run the home has residual data, so restart enters Restore
+    // and exits (summary write/install not implemented yet).
     let mut again = NodeChild::spawn(&home.path);
-    let _addr = again.rpc_addr();
+    let status = again.wait_exit();
+    assert!(
+        !status.success(),
+        "restart with residual data should exit restore"
+    );
     let stderr = again.stderr();
-    assert!(stderr.contains("ABCI Handshake"), "{stderr}");
+    assert!(stderr.contains("using=restore"), "{stderr}");
+    assert!(stderr.contains("restore path entered"), "{stderr}");
     assert!(!stderr.contains("InitChain"), "{stderr}");
 }
 
@@ -1453,8 +1472,8 @@ fn start_after_unsafe_reset_all_calls_init_chain_once() {
 }
 
 #[test]
-fn saved_state_still_starts_fresh_and_skips_init_chain() {
-    let home = TestHome::new("detect-fresh");
+fn saved_state_selects_restore_and_exits() {
+    let home = TestHome::new("detect-restore");
     let init_chain_calls = Arc::new(AtomicU64::new(0));
     let proxy = stub_abci_counting(Arc::clone(&init_chain_calls));
     write_home(&home.path, &proxy, "tcp://127.0.0.1:0");
@@ -1465,53 +1484,35 @@ fn saved_state_still_starts_fresh_and_skips_init_chain() {
     StateStore::new(db).save(&state).unwrap();
 
     let mut node = NodeChild::spawn(&home.path);
-    let _addr = node.rpc_addr();
+    let status = node.wait_exit();
+    assert!(!status.success(), "residual stateKey should exit restore");
     assert_eq!(init_chain_calls.load(Ordering::SeqCst), 0);
     let stderr = node.stderr();
     assert!(stderr.contains("detected=restore"), "{stderr}");
-    assert!(stderr.contains("using=fresh"), "{stderr}");
+    assert!(stderr.contains("using=restore"), "{stderr}");
     assert!(stderr.contains("state=0"), "{stderr}");
+    assert!(stderr.contains("restore path entered"), "{stderr}");
 }
 
 #[test]
-fn force_restore_wipes_and_exits() {
-    let home = TestHome::new("force-restore");
+fn residual_blockstore_selects_restore_and_exits() {
+    let home = TestHome::new("residual-restore");
     write_home(&home.path, "tcp://127.0.0.1:9", "tcp://127.0.0.1:0");
+    // Go LevelDB files are residual and unreadable to RocksDB.
     let blockstore = home.path.join("data/blockstore");
     std::fs::create_dir_all(&blockstore).unwrap();
-    std::fs::write(blockstore.join("IDENTITY"), b"rocks").unwrap();
-    let mut child = Command::new(bin_path())
-        .arg("start")
-        .arg("--home")
-        .arg(&home.path)
-        .env("ELD_TM_FORCE_RESTORE", "1")
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .unwrap();
-    let mut stderr_pipe = child.stderr.take().unwrap();
-    let stderr_handle = thread::spawn(move || {
-        let mut text = String::new();
-        let _ = stderr_pipe.read_to_string(&mut text);
-        text
-    });
-    let start = Instant::now();
-    let status = loop {
-        if let Some(status) = child.try_wait().unwrap() {
-            break status;
-        }
-        if start.elapsed() > Duration::from_secs(30) {
-            let _ = child.kill();
-            let stderr = stderr_handle.join().unwrap_or_default();
-            panic!("force restore did not exit\n{stderr}");
-        }
-        thread::sleep(Duration::from_millis(50));
-    };
-    let stderr = stderr_handle.join().unwrap_or_default();
-    assert!(!status.success(), "{stderr}");
+    std::fs::write(blockstore.join("CURRENT"), b"MANIFEST-000001\n").unwrap();
+    std::fs::write(blockstore.join("LOG"), b"goleveldb log\n").unwrap();
+    std::fs::write(blockstore.join("000001.ldb"), b"not opened").unwrap();
+    let mut node = NodeChild::spawn(&home.path);
+    let status = node.wait_exit();
+    assert!(!status.success(), "residual blockstore should exit restore");
+    let stderr = node.stderr();
+    assert!(stderr.contains("using=restore"), "{stderr}");
     assert!(stderr.contains("restore path entered"), "{stderr}");
     assert!(
-        stderr.contains("summary fetch and state install are not implemented"),
+        stderr.contains("restore summary fetch failed")
+            || stderr.contains("summary write and state install are not implemented"),
         "{stderr}"
     );
     assert!(!blockstore.exists());
