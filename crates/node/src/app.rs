@@ -7,8 +7,9 @@ use eld_tendermint_consensus::SummaryQuery;
 use eld_tendermint_crypto::sum;
 use eld_tendermint_proto::abci::{
     RequestBeginBlock, RequestCheckTx, RequestDeliverTx, RequestEndBlock, RequestInfo,
-    RequestInitChain, RequestQuery, ResponseBeginBlock, ResponseCheckTx, ResponseCommit,
-    ResponseDeliverTx, ResponseEndBlock, ResponseInfo, ResponseInitChain, ResponseQuery,
+    RequestInitChain, RequestQuery, RequestRestoreAppState, ResponseBeginBlock, ResponseCheckTx,
+    ResponseCommit, ResponseDeliverTx, ResponseEndBlock, ResponseInfo, ResponseInitChain,
+    ResponseQuery, ResponseRestoreAppState,
 };
 use eld_tendermint_proto::content::message::Sum as ContentSum;
 use eld_tendermint_state::{Error as StateError, TM_CORE_SEMVER};
@@ -22,8 +23,7 @@ struct Shared {
     mempool: Mutex<SocketClient>,
     consensus: Mutex<SocketClient>,
     content: Mutex<SocketClient>,
-    /// Kept open. Go dials this client even when state sync is off.
-    #[allow(dead_code)]
+    /// Snapshot connection. First request during restore is `RestoreAppState`.
     snapshot: Mutex<SocketClient>,
     waiter: Arc<TxWaiter>,
     content_waiter: Arc<ContentWaiter>,
@@ -95,6 +95,18 @@ impl AbciApp {
     /// Returns the socket error. The RPC layer turns that into an internal error.
     pub(crate) fn info(&self) -> Result<ResponseInfo, eld_tendermint_abci::Error> {
         lock(&self.shared.query).info(info_request())
+    }
+
+    /// `RestoreAppStateSync` on the snapshot socket from [`crate::node::connect_app`].
+    ///
+    /// # Errors
+    ///
+    /// Returns the socket error from the ABCI client.
+    pub(crate) fn restore_app_state(
+        &self,
+        request: RequestRestoreAppState,
+    ) -> Result<ResponseRestoreAppState, eld_tendermint_abci::Error> {
+        lock(&self.shared.snapshot).restore_app_state(request)
     }
 }
 

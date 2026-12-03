@@ -15,6 +15,46 @@ use crate::error::{Error, fail};
 /// Marker file from the restore protocol. Outside `db_dir`, so a wipe leaves it.
 const RESTORE_MARKER: &str = "restore_in_progress";
 
+/// Path of `$TMHOME/restore_in_progress`.
+pub(crate) fn restore_marker_path(home: &Path) -> std::path::PathBuf {
+    home.join(RESTORE_MARKER)
+}
+
+/// Write the restore marker before wipe/fetch. Leave it until `PreparedNode` is ready.
+///
+/// # Errors
+///
+/// Returns an error when the marker file cannot be created.
+pub(crate) fn write_restore_marker(home: &Path) -> Result<(), Error> {
+    let path = restore_marker_path(home);
+    fs::write(&path, b"restore\n").map_err(|err| {
+        Error::new(format!(
+            "failed to write restore marker {}: {err}",
+            path.display()
+        ))
+    })
+}
+
+/// Remove the restore marker after a successful `PreparedNode`.
+///
+/// Missing file is fine (idempotent).
+///
+/// # Errors
+///
+/// Returns an error when an existing marker cannot be removed.
+#[allow(dead_code)] // Cleared when prepare_restore returns PreparedNode.
+pub(crate) fn clear_restore_marker(home: &Path) -> Result<(), Error> {
+    let path = restore_marker_path(home);
+    match fs::remove_file(&path) {
+        Ok(()) => Ok(()),
+        Err(err) if err.kind() == io::ErrorKind::NotFound => Ok(()),
+        Err(err) => Err(Error::new(format!(
+            "failed to remove restore marker {}: {err}",
+            path.display()
+        ))),
+    }
+}
+
 /// Data found on disc that helps decide the startup mode.
 pub(crate) enum DiscData {
     /// `$TMHOME/restore_in_progress`. Outside `db_dir`, so a wipe leaves it.

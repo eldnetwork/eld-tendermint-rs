@@ -111,7 +111,7 @@ fn boot(home: &Path, proxy_app: Option<&str>) -> Result<NodeProcess, Error> {
     loop {
         mode = match mode {
             BootMode::Fresh => BootMode::Running(prepare_fresh(home, proxy_app)?),
-            BootMode::Restore => return Err(prepare_restore(home)),
+            BootMode::Restore => return Err(prepare_restore(home, proxy_app)),
             BootMode::Running(prepared) => return start_from_existing_state(prepared),
         };
     }
@@ -624,7 +624,7 @@ fn open_state_store(config: &Config) -> Result<StateStore<RocksDb>, Error> {
 /// `dialRetryIntervalSeconds`. `mustConnect` is false, so a failed dial retries.
 const DIAL_RETRY_INTERVAL: Duration = Duration::from_secs(3);
 
-fn connect_app(proxy_app: &str) -> Result<AbciApp, Error> {
+pub(crate) fn connect_app(proxy_app: &str) -> Result<AbciApp, Error> {
     log_line(
         Level::Info,
         "proxy",

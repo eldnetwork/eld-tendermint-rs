@@ -1,5 +1,5 @@
 //! Restore path after wipe: fetch a peer summary over RPC, write `SH:` / `SB:`,
-//! then stop until state install exists.
+//! send `RestoreAppState` to the local app, then stop until state install exists.
 //!
 //! The start-mode choice lives in `node`.
 
@@ -9,21 +9,30 @@ use std::path::Path;
 
 use eld_tendermint_config::{Config, load_home};
 use eld_tendermint_p2p::NodeKey;
+use eld_tendermint_proto::abci::RequestRestoreAppState;
 use eld_tendermint_store::{BlockStore, RocksDb};
 use eld_tendermint_types::{Level, SummaryBody, SummaryHeader, log_line};
 
+use crate::disc_data::write_restore_marker;
 use crate::error::{Error, fail};
+use crate::node::connect_app;
 use crate::summary_fetch::fetch_verified_summary;
 
-/// Wipe residual chain data, fetch a verified summary header and body from a
-/// peer over RPC, write them into the blockstore, then stop. Building
-/// `PreparedNode` (state install) is not implemented yet.
-pub(crate) fn prepare_restore(home: &Path) -> Error {
+/// Wipe residual chain data, fetch a verified summary, write it, push appstate
+/// to the local ABCI app via `RestoreAppState`, then stop. Building
+/// `PreparedNode` (TM state install) is not implemented yet.
+pub(crate) fn prepare_restore(home: &Path, proxy_app: Option<&str>) -> Error {
     log_line(Level::Info, "main", "restore path entered", &[]);
-    let config = match load_home(home) {
+    if let Err(err) = write_restore_marker(home) {
+        return err;
+    }
+    let mut config = match load_home(home) {
         Ok(config) => config,
         Err(err) => return fail(err),
     };
+    if let Some(proxy_app) = proxy_app {
+        config.base.proxy_app = proxy_app.to_owned();
+    }
     let state_path = config.priv_validator_state_file();
     let saved_state = match read_if_file(&state_path) {
         Ok(bytes) => bytes,
@@ -58,8 +67,11 @@ pub(crate) fn prepare_restore(home: &Path) -> Error {
     if let Err(err) = write_fetched_summary(&config, &header, &body) {
         return err;
     }
+    if let Err(err) = send_restore_app_state(&config, &header, &body, genesis.chain_id.as_str()) {
+        return err;
+    }
     Error::new(format!(
-        "restore stopped after summary write (end_height={}, body_bytes={}): state install is not implemented",
+        "restore stopped after RestoreAppState (end_height={}, body_bytes={}): state install is not implemented",
         header.end_height,
         body.state_snapshot.len()
     ))
@@ -85,6 +97,50 @@ fn write_fetched_summary(
         &[
             ("end_height", end_height.as_str()),
             ("body_bytes", body_bytes.as_str()),
+        ],
+    );
+    Ok(())
+}
+
+/// Connect with the same ABCI dials as Fresh, then send `RestoreAppState` on snapshot.
+fn send_restore_app_state(
+    config: &Config,
+    header: &SummaryHeader,
+    body: &SummaryBody,
+    chain_id: &str,
+) -> Result<(), Error> {
+    let app = connect_app(&config.base.proxy_app)?;
+    let request = RequestRestoreAppState {
+        height: header.end_height,
+        app_hash: header.app_hash.as_bytes().to_vec().into(),
+        appstate: body.state_snapshot.clone().into(),
+        chain_id: chain_id.to_owned(),
+    };
+    let response = app
+        .restore_app_state(request)
+        .map_err(|err| Error::new(format!("RestoreAppState ABCI call failed: {err}")))?;
+    if response.code != 0 {
+        return Err(Error::new(format!(
+            "RestoreAppState failed: code={} log={}",
+            response.code, response.log
+        )));
+    }
+    if response.app_hash.as_ref() != header.app_hash.as_bytes().as_slice() {
+        return Err(Error::new(format!(
+            "RestoreAppState app_hash mismatch: response={} expected={}",
+            hex::encode(&response.app_hash),
+            hex::encode(header.app_hash.as_bytes())
+        )));
+    }
+    let end_height = header.end_height.to_string();
+    let app_hash = hex::encode(header.app_hash.as_bytes());
+    log_line(
+        Level::Info,
+        "main",
+        "restore app state applied",
+        &[
+            ("end_height", end_height.as_str()),
+            ("app_hash", app_hash.as_str()),
         ],
     );
     Ok(())
@@ -153,6 +209,7 @@ mod tests {
     };
 
     use super::{prepare_restore, write_fetched_summary};
+    use crate::disc_data::restore_marker_path;
 
     fn lock() -> MutexGuard<'static, ()> {
         crate::node::LOG_TEST_LOCK
@@ -237,7 +294,7 @@ mod tests {
         let genesis = home.0.join("config/genesis.json");
 
         let buf = Capture::start();
-        let err = prepare_restore(&home.0);
+        let err = prepare_restore(&home.0, None);
         assert!(
             buf.text().contains("restore path entered"),
             "{}",
@@ -246,8 +303,13 @@ mod tests {
         let message = err.to_string();
         assert!(
             message.contains("restore summary fetch failed: no peers")
+                || message.contains("RestoreAppState")
                 || message.contains("state install is not implemented"),
             "{message}"
+        );
+        assert!(
+            restore_marker_path(&home.0).is_file(),
+            "restore marker should remain after failure"
         );
         assert!(!blockstore.exists());
         assert!(!home.0.join("data/cs.wal").exists());
@@ -300,6 +362,7 @@ mod tests {
 
     #[test]
     fn write_fetched_summary_persists_header_and_body() {
+        let _guard = lock();
         let home = TempHome::new("write-summary");
         let _ = eld_tendermint_p2p::NodeKey::load_or_gen(home.0.join("config/node_key.json"));
         fs::write(
