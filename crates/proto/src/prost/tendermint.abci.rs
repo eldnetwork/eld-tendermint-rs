@@ -3,7 +3,7 @@
 pub struct Request {
     #[prost(
         oneof = "request::Value",
-        tags = "1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16"
+        tags = "1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17"
     )]
     pub value: ::core::option::Option<request::Value>,
 }
@@ -43,6 +43,8 @@ pub mod request {
         ApplySnapshotChunk(super::RequestApplySnapshotChunk),
         #[prost(message, tag = "16")]
         Content(super::RequestContent),
+        #[prost(message, tag = "17")]
+        RestoreAppState(super::RequestRestoreAppState),
     }
 }
 #[derive(Clone, PartialEq, ::prost::Message)]
@@ -168,11 +170,24 @@ pub struct RequestContent {
     #[prost(message, optional, tag = "2")]
     pub message: ::core::option::Option<super::content::Message>,
 }
+/// Install compressed app state from a summary body during restore.
+/// `appstate` is SummaryBody.state_snapshot (zstd AppStateSnapshot).
+#[derive(Clone, PartialEq, ::prost::Message)]
+pub struct RequestRestoreAppState {
+    #[prost(int64, tag = "1")]
+    pub height: i64,
+    #[prost(bytes = "bytes", tag = "2")]
+    pub app_hash: ::prost::bytes::Bytes,
+    #[prost(bytes = "bytes", tag = "3")]
+    pub appstate: ::prost::bytes::Bytes,
+    #[prost(string, tag = "4")]
+    pub chain_id: ::prost::alloc::string::String,
+}
 #[derive(Clone, PartialEq, ::prost::Message)]
 pub struct Response {
     #[prost(
         oneof = "response::Value",
-        tags = "1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17"
+        tags = "1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18"
     )]
     pub value: ::core::option::Option<response::Value>,
 }
@@ -214,6 +229,8 @@ pub mod response {
         ApplySnapshotChunk(super::ResponseApplySnapshotChunk),
         #[prost(message, tag = "17")]
         Content(super::ResponseContent),
+        #[prost(message, tag = "18")]
+        RestoreAppState(super::ResponseRestoreAppState),
     }
 }
 /// nondeterministic
@@ -228,6 +245,17 @@ pub struct ResponseException {
 pub struct ResponseContent {
     #[prost(message, optional, tag = "1")]
     pub message: ::core::option::Option<super::content::Message>,
+}
+/// Reply to `RequestRestoreAppState`. `code` 0 means success.
+#[derive(Clone, PartialEq, ::prost::Message)]
+pub struct ResponseRestoreAppState {
+    #[prost(uint32, tag = "1")]
+    pub code: u32,
+    /// nondeterministic
+    #[prost(string, tag = "2")]
+    pub log: ::prost::alloc::string::String,
+    #[prost(bytes = "bytes", tag = "3")]
+    pub app_hash: ::prost::bytes::Bytes,
 }
 #[derive(Clone, PartialEq, ::prost::Message)]
 pub struct ResponseEcho {
