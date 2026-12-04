@@ -1,5 +1,6 @@
 //! Restore path after wipe: fetch a peer summary over RPC, write `SH:` / `SB:`,
-//! send `RestoreAppState` to the local app, install TM state, return [`PreparedNode`].
+//! fetch and store the summary end-height block, send `RestoreAppState` to the
+//! local app, install TM state, return [`PreparedNode`].
 //!
 //! The start-mode choice lives in `node`.
 
@@ -16,6 +17,7 @@ use eld_tendermint_state::{StateStore, make_summary_state};
 use eld_tendermint_store::{BlockStore, RocksDb};
 use eld_tendermint_types::{Level, SummaryBody, SummaryHeader, log_line};
 
+use crate::anchor_block_fetch::fetch_anchor_block;
 use crate::app::AbciApp;
 use crate::boot_mode::PreparedNode;
 use crate::disc_data::{clear_restore_marker, write_restore_marker};
@@ -24,7 +26,7 @@ use crate::node::connect_app;
 use crate::summary_fetch::fetch_verified_summary;
 
 /// Wipe residual chain data, fetch a verified summary, restore the app, install
-/// TM `stateKey` + blockstore anchor, and return a [`PreparedNode`].
+/// TM `stateKey` and the end-height block, and return a [`PreparedNode`].
 ///
 /// # Errors
 ///
@@ -47,7 +49,7 @@ pub(crate) fn prepare_restore(home: &Path, proxy_app: Option<&str>) -> Result<Pr
     let genesis = config.load_genesis().map_err(fail)?;
     let node_key = NodeKey::load(config.node_key_file()).map_err(fail)?;
     let node_id = node_key.id().map_err(fail)?;
-    let (header, body) =
+    let (header, body, peer) =
         fetch_verified_summary(&config, &node_id, &node_key, genesis.chain_id.as_str())?;
 
     let block_store = open_block_store(&config)?;
@@ -64,12 +66,26 @@ pub(crate) fn prepare_restore(home: &Path, proxy_app: Option<&str>) -> Result<Pr
         ],
     );
 
+    let anchor = fetch_anchor_block(&peer, &header)?;
+    block_store
+        .save_anchor_block(
+            &header,
+            &anchor.block,
+            &anchor.block_id,
+            &anchor.seen_commit,
+        )
+        .map_err(fail)?;
+    let end_height = header.end_height.to_string();
+    log_line(
+        Level::Info,
+        "main",
+        "restore anchor block written",
+        &[("end_height", end_height.as_str())],
+    );
+
     let app = connect_app(&config.base.proxy_app)?;
     send_restore_app_state(&app, &header, &body, genesis.chain_id.as_str())?;
 
-    block_store
-        .install_summary_anchor(header.end_height)
-        .map_err(fail)?;
     let state = make_summary_state(&header, genesis.chain_id.clone(), genesis.initial_height)
         .map_err(fail)?;
     let state_store = Arc::new(open_state_store(&config)?);

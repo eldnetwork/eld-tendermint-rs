@@ -7,7 +7,8 @@
 use std::sync::Mutex;
 
 use eld_tendermint_types::{
-    Block, BlockId, Commit, Header, Part, PartSet, SummaryBody, SummaryHeader,
+    BLOCK_PART_SIZE_BYTES, Block, BlockId, Commit, Header, Part, PartSet, SummaryBody,
+    SummaryHeader,
 };
 use prost::Message;
 
@@ -322,7 +323,7 @@ impl<D: Db> BlockStore<D> {
     /// Writes `SH:` and `SB:` as protobuf. A later save replaces both values.
     ///
     /// The block-store base and height are left as they are. [`Self::prune_blocks`]
-    /// is what moves the base. After restore, call [`Self::install_summary_anchor`].
+    /// is what moves the base. After restore, call [`Self::save_anchor_block`].
     ///
     /// # Errors
     ///
@@ -346,10 +347,73 @@ impl<D: Db> BlockStore<D> {
         Ok(())
     }
 
-    /// Sets height to `end_height` and base to `end_height + 1` after a restore summary.
+    /// Stores the summary end-height block after restore.
     ///
-    /// No block rows are stored. The next [`Self::save_block`] must be
-    /// `end_height + 1`.
+    /// Checks `block` / `block_id` against `summary`, builds the part set, then
+    /// [`Self::save_block`]. Leaves base and height at `summary.end_height`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::InvalidAnchor`] when the block does not match the summary
+    /// or the tip after save is wrong. Returns the same errors as
+    /// [`Self::save_block`] for the write itself.
+    ///
+    /// # Panics
+    ///
+    /// Panics when a database write fails inside [`Self::save_block`].
+    pub fn save_anchor_block(
+        &self,
+        summary: &SummaryHeader,
+        block: &Block,
+        block_id: &BlockId,
+        seen_commit: &Commit,
+    ) -> Result<(), Error> {
+        if block.header.height != summary.end_height {
+            return Err(Error::InvalidAnchor(format!(
+                "block height {} != summary end_height {}",
+                block.header.height, summary.end_height
+            )));
+        }
+        if block_id != &summary.last_block_id {
+            return Err(Error::InvalidAnchor(
+                "block_id does not match summary last_block_id".to_owned(),
+            ));
+        }
+        let parts = block
+            .make_part_set(BLOCK_PART_SIZE_BYTES)
+            .map_err(|err| Error::InvalidAnchor(format!("part set: {err}")))?;
+        if parts.header() != summary.last_block_id.part_set_header {
+            return Err(Error::InvalidAnchor(
+                "part set header does not match summary last_block_id.parts".to_owned(),
+            ));
+        }
+        if parts.header() != block_id.part_set_header {
+            return Err(Error::InvalidAnchor(
+                "part set header does not match block_id.parts".to_owned(),
+            ));
+        }
+        self.save_block(block, &parts, seen_commit)?;
+        if self.height() != summary.end_height || self.base() != summary.end_height {
+            return Err(Error::InvalidAnchor(format!(
+                "tip mismatch height={} base={} expected={}",
+                self.height(),
+                self.base(),
+                summary.end_height
+            )));
+        }
+        if self.load_block_meta(summary.end_height).is_none() {
+            return Err(Error::InvalidAnchor(format!(
+                "meta missing at height {}",
+                summary.end_height
+            )));
+        }
+        Ok(())
+    }
+
+    /// Sets height to `end_height` and base to `end_height + 1` without storing a block.
+    ///
+    /// Prefer [`Self::save_anchor_block`] for restore. The next [`Self::save_block`]
+    /// must be `end_height + 1`.
     ///
     /// # Errors
     ///

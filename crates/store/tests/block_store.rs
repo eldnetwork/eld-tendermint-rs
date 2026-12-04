@@ -10,9 +10,9 @@ use eld_tendermint_crypto::{PubKey, sum};
 use eld_tendermint_proto::types::BlockIdFlag;
 use eld_tendermint_store::{Batch, BlockStore, Db, Error, MemDb, RocksDb};
 use eld_tendermint_types::{
-    ADDRESS_SIZE, Block, BlockId, Commit, CommitSig, ConsensusParams, EvidenceList, Hash, PartSet,
-    PartSetHeader, SummaryBody, SummaryHeader, SummaryInput, Time, Tx, Txs, Validator,
-    ValidatorSet,
+    ADDRESS_SIZE, BLOCK_PART_SIZE_BYTES, Block, BlockId, Commit, CommitSig, ConsensusParams,
+    EvidenceList, Hash, PartSet, PartSetHeader, SummaryBody, SummaryHeader, SummaryInput, Time, Tx,
+    Txs, Validator, ValidatorSet,
 };
 use prost::Message;
 
@@ -461,6 +461,55 @@ fn summary_pair(end_height: i64, app: &[u8], snapshot: &[u8]) -> (SummaryHeader,
             state_snapshot: snapshot.to_vec(),
         },
     )
+}
+
+#[test]
+fn save_anchor_block_sets_base_and_height_to_end_height() {
+    let (_db, store) = mem_store();
+    let (block, _) = test_block(40, Some(height0_commit()), 7);
+    let parts = block
+        .make_part_set(BLOCK_PART_SIZE_BYTES)
+        .expect("part set");
+    let block_id = BlockId {
+        hash: block.hash().expect("block hash").as_bytes().to_vec(),
+        part_set_header: parts.header(),
+    };
+    let mut seen = seen_commit(40);
+    seen.block_id = block_id.clone();
+
+    let validators = ValidatorSet::new(vec![Validator::new(
+        PubKey::from_bytes(&[0x11; 32]).expect("pubkey"),
+        10,
+    )])
+    .expect("validators");
+    let header = SummaryHeader::build(
+        SummaryInput {
+            end_height: 40,
+            last_block_id: block_id.clone(),
+            last_results_hash: Hash::from_array(sum(b"results")),
+            app_hash: Hash::from_array(sum(b"app")),
+            last_height_validators_changed: 1,
+            last_height_consensus_params_changed: 1,
+            validators: validators.copy(),
+            next_validators: validators,
+            consensus_params: ConsensusParams::default_params(),
+        },
+        b"snapshot",
+    )
+    .expect("summary");
+    let body = SummaryBody {
+        state_snapshot: b"snapshot".to_vec(),
+    };
+
+    store.save_summary(&header, &body).expect("save summary");
+    store
+        .save_anchor_block(&header, &block, &block_id, &seen)
+        .expect("save anchor");
+
+    assert_eq!(store.base(), 40);
+    assert_eq!(store.height(), 40);
+    assert!(store.load_block_meta(40).is_some());
+    assert!(store.load_block(40).is_some());
 }
 
 #[test]

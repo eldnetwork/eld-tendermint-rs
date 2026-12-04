@@ -422,17 +422,19 @@ fn rpc_listen_port(laddr: &str) -> Result<u16, Error> {
 }
 
 /// Fetches a verified summary header and body using peers from `config`.
+///
+/// Also returns the peer that supplied them so restore can fetch the end-height
+/// block from the same host.
 pub(crate) fn fetch_verified_summary(
     config: &Config,
     self_id: &str,
     node_key: &NodeKey,
     chain_id: &str,
-) -> Result<(SummaryHeader, SummaryBody), Error> {
+) -> Result<(SummaryHeader, SummaryBody, SummaryPeer), Error> {
     log_line(Level::Info, "main", "Fetching verified summary", &[]);
     let mut peers = collect_summary_peers(config, self_id)?;
     probe_secret_handshakes(&mut peers, node_key);
-    let (header, body, _peer) = fetch_summary(&peers, chain_id)?;
-    Ok((header, body))
+    fetch_summary(&peers, chain_id)
 }
 
 #[cfg(test)]
