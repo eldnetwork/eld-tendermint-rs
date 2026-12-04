@@ -1,6 +1,6 @@
 //! Boot-mode choice for node startup.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use eld_tendermint_config::Config;
@@ -48,6 +48,8 @@ pub(crate) struct PreparedNode {
     pub(crate) state_store: Arc<StateStore<RocksDb>>,
     pub(crate) app: AbciApp,
     pub(crate) state: State,
+    /// When set, clear `restore_in_progress` only after fast sync hands off to consensus.
+    pub(crate) restore_home: Option<PathBuf>,
 }
 
 /// Scans the home and selects Fresh or Restore.

@@ -87,7 +87,8 @@ pub fn make_genesis_state(genesis: &mut GenesisDoc) -> Result<State, Error> {
 ///
 /// `last_block_height` is `end_height`. `last_validators` copies the header
 /// validators (the summary does not carry a separate last set).
-/// `last_block_time` is wall clock because the header has no commit time.
+/// `last_block_time` must be the end-height block's header time so the next
+/// synced block can pass `validate_block`'s time check.
 ///
 /// # Errors
 ///
@@ -96,6 +97,7 @@ pub fn make_summary_state(
     header: &SummaryHeader,
     chain_id: ChainId,
     initial_height: i64,
+    last_block_time: Time,
 ) -> Result<State, Error> {
     Ok(State {
         version: StateVersion {
@@ -106,7 +108,7 @@ pub fn make_summary_state(
         initial_height,
         last_block_height: header.end_height,
         last_block_id: header.last_block_id.clone(),
-        last_block_time: Time::now(),
+        last_block_time,
         next_validators: header.next_validators.copy(),
         validators: header.validators.copy(),
         last_validators: header.validators.copy(),

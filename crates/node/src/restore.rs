@@ -20,7 +20,7 @@ use eld_tendermint_types::{Level, SummaryBody, SummaryHeader, log_line};
 use crate::anchor_block_fetch::fetch_anchor_block;
 use crate::app::AbciApp;
 use crate::boot_mode::PreparedNode;
-use crate::disc_data::{clear_restore_marker, write_restore_marker};
+use crate::disc_data::write_restore_marker;
 use crate::error::{Error, fail};
 use crate::node::connect_app;
 use crate::summary_fetch::fetch_verified_summary;
@@ -86,8 +86,13 @@ pub(crate) fn prepare_restore(home: &Path, proxy_app: Option<&str>) -> Result<Pr
     let app = connect_app(&config.base.proxy_app)?;
     send_restore_app_state(&app, &header, &body, genesis.chain_id.as_str())?;
 
-    let state = make_summary_state(&header, genesis.chain_id.clone(), genesis.initial_height)
-        .map_err(fail)?;
+    let state = make_summary_state(
+        &header,
+        genesis.chain_id.clone(),
+        genesis.initial_height,
+        anchor.block.header.time,
+    )
+    .map_err(fail)?;
     let state_store = Arc::new(open_state_store(&config)?);
     state_store.save(&state).map_err(fail)?;
 
@@ -106,7 +111,6 @@ pub(crate) fn prepare_restore(home: &Path, proxy_app: Option<&str>) -> Result<Pr
         )
     };
 
-    clear_restore_marker(home)?;
     let end_height = header.end_height.to_string();
     let app_hash = hex::encode(header.app_hash.as_bytes());
     log_line(
@@ -129,6 +133,7 @@ pub(crate) fn prepare_restore(home: &Path, proxy_app: Option<&str>) -> Result<Pr
         state_store,
         app,
         state,
+        restore_home: Some(home.to_path_buf()),
     })
 }
 

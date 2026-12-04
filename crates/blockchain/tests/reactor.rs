@@ -288,7 +288,7 @@ fn encode_block(block: &Block) -> Vec<u8> {
 }
 
 #[test]
-fn empty_peer_catches_up_to_height_three() {
+fn empty_peer_catches_up_within_one_of_tip() {
     let genesis = genesis_state();
     let mut seeded = Chain::new(genesis.clone());
     seeded.extend(3);
@@ -301,14 +301,20 @@ fn empty_peer_catches_up_to_height_three() {
 
     let start = Instant::now();
     while start.elapsed() < Duration::from_secs(5) {
-        if syncer.height() == 3 && syncer.app_hash() == ahead.app_hash() {
+        // Tip is left for consensus (maxPeerHeight - 1).
+        if syncer.height() == 2 && syncer.is_caught_up() {
             return;
         }
         ahead.poll(&ahead_switch);
         syncer.poll(&syncer_switch);
         thread::sleep(Duration::from_millis(2));
     }
-    panic!("height {} app {}", syncer.height(), syncer.app_hash().len());
+    panic!(
+        "height {} caught_up {} app {}",
+        syncer.height(),
+        syncer.is_caught_up(),
+        syncer.app_hash().len()
+    );
 }
 
 #[test]
@@ -348,13 +354,22 @@ fn bad_commit_stops_the_sender() {
     };
     assert_ne!(bad.last_commit.as_ref().expect("commit").block_id, previous);
     Block::try_from_proto(&bad.to_proto()).expect("bad block still decodes");
+    // Height 2 is the peer tip (status height 2), so it is deferred — bump status
+    // so apply runs and the bad commit is rejected.
+    assert!(sender.send(
+        "left",
+        eld_tendermint_blockchain::BLOCKCHAIN_CHANNEL,
+        &encode_status(3, 1)
+    ));
     thread::sleep(Duration::from_millis(30));
+    reactor.poll(&receiver);
     assert!(sender.send(
         "left",
         eld_tendermint_blockchain::BLOCKCHAIN_CHANNEL,
         &encode_block(&bad)
     ));
     thread::sleep(Duration::from_millis(30));
+    reactor.poll(&receiver);
 
     assert_eq!(reactor.height(), 1);
     assert!(receiver.peers().is_empty());

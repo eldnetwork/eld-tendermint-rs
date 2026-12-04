@@ -20,7 +20,7 @@ pub(crate) fn restore_marker_path(home: &Path) -> std::path::PathBuf {
     home.join(RESTORE_MARKER)
 }
 
-/// Write the restore marker before wipe/fetch. Leave it until `PreparedNode` is ready.
+/// Write the restore marker before wipe/fetch. Leave it until fast sync hands off.
 ///
 /// # Errors
 ///
@@ -35,7 +35,7 @@ pub(crate) fn write_restore_marker(home: &Path) -> Result<(), Error> {
     })
 }
 
-/// Remove the restore marker after a successful `PreparedNode`.
+/// Remove the restore marker after fast sync hands off to consensus.
 ///
 /// Missing file is fine (idempotent).
 ///

@@ -244,6 +244,37 @@ impl VoteSet {
         Ok(())
     }
 
+    /// `CommitToVoteSet`. Inverse of [`Self::make_commit`].
+    ///
+    /// # Errors
+    ///
+    /// Returns a vote error when a signature cannot be added, or
+    /// [`Error::NoCommitSignatures`] when the result lacks +2/3.
+    pub fn from_commit(
+        chain_id: &str,
+        commit: &Commit,
+        validators: ValidatorSet,
+    ) -> Result<Self, Error> {
+        let mut set = Self::new(
+            chain_id,
+            commit.height,
+            commit.round,
+            SignedMsgType::Precommit,
+            validators,
+        );
+        for (index, sig) in commit.signatures.iter().enumerate() {
+            if sig.is_absent() {
+                continue;
+            }
+            let vote = commit.vote(index).ok_or(Error::InvalidVoteIndex)?;
+            set.add_vote(&vote)?;
+        }
+        if !set.has_two_thirds_majority() {
+            return Err(Error::NoCommitSignatures);
+        }
+        Ok(set)
+    }
+
     /// `MakeCommit`. Only precommits, and only once a block id has +2/3.
     ///
     /// A vote for a different block id becomes an absent signature. Nil votes stay nil.

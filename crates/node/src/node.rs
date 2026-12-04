@@ -187,6 +187,7 @@ fn prepare_fresh(home: &Path, proxy_app: Option<&str>) -> Result<PreparedNode, E
         state_store,
         app,
         state,
+        restore_home: None,
     })
 }
 
@@ -201,8 +202,12 @@ fn start_from_existing_state(prepared: PreparedNode) -> Result<NodeProcess, Erro
         state_store,
         app,
         state,
+        restore_home,
     } = prepared;
     let fast_sync = config.base.fast_sync && config.fastsync.version == "v0";
+    // Fresh keeps today's path (consensus starts immediately). Restore waits for
+    // blockchain fast sync before SwitchToConsensus (Go waitSync).
+    let wait_sync = restore_home.is_some() && fast_sync;
     let tx_index = open_tx_index(&config)?;
     let tx_for_reactors = tx_index
         .as_ref()
@@ -277,12 +282,13 @@ fn start_from_existing_state(prepared: PreparedNode) -> Result<NodeProcess, Erro
             evidence: Some(evidence_for_node),
             tx_index: tx_for_reactors,
             events,
+            wait_sync,
         },
     )
     .map_err(fail)?;
     let node_mempool = node.mempool();
     let mempool_reactor = MempoolReactor::from_shared(Arc::clone(&node_mempool));
-    let consensus = ConsensusReactor::new(vec![node]);
+    let consensus = ConsensusReactor::new_with_wait_sync(vec![node], wait_sync);
     let pex = PexReactor::new(
         AddrBook::open(config.p2p.addr_book_file()),
         node_key.clone(),
@@ -366,6 +372,7 @@ fn start_from_existing_state(prepared: PreparedNode) -> Result<NodeProcess, Erro
             blockchain,
             evidence: evidence_reactor,
             content,
+            restore_home,
         },
     );
     let prune = spawn_catch_up(
@@ -575,26 +582,86 @@ struct PollReactors {
     blockchain: Option<BlockchainReactor<AbciApp, RocksDb>>,
     evidence: EvidenceReactor<RocksDb>,
     content: ContentReactor<AbciApp>,
+    restore_home: Option<std::path::PathBuf>,
 }
 
 fn spawn_poll(
     running: Arc<AtomicBool>,
     switch: Arc<Switch>,
-    reactors: PollReactors,
+    mut reactors: PollReactors,
 ) -> JoinHandle<()> {
     thread::spawn(move || {
         while running.load(Ordering::SeqCst) {
-            reactors.consensus.poll(&switch);
+            if reactors.consensus.wait_sync() {
+                if let Some(blockchain) = &reactors.blockchain {
+                    blockchain.poll(&switch);
+                    if blockchain.is_caught_up() {
+                        try_switch_to_consensus(&mut reactors);
+                    }
+                }
+            } else {
+                reactors.consensus.poll(&switch);
+                if let Some(blockchain) = &reactors.blockchain {
+                    blockchain.poll(&switch);
+                }
+            }
             reactors.mempool.poll(&switch);
             reactors.pex.poll(&switch);
-            if let Some(blockchain) = &reactors.blockchain {
-                blockchain.poll(&switch);
-            }
             reactors.evidence.poll(&switch);
             reactors.content.poll(&switch);
             thread::sleep(Duration::from_millis(5));
         }
     })
+}
+
+fn try_switch_to_consensus(reactors: &mut PollReactors) {
+    let Some(blockchain) = &reactors.blockchain else {
+        return;
+    };
+    let state = blockchain.state();
+    let seen_commit = if state.last_block_height > 0 {
+        match blockchain.last_commit_for_switch(state.last_block_height) {
+            Some(commit) => commit,
+            None => {
+                let height = state.last_block_height.to_string();
+                log_line(
+                    Level::Error,
+                    "consensus",
+                    "fast sync caught up but last commit missing",
+                    &[("height", height.as_str())],
+                );
+                return;
+            }
+        }
+    } else {
+        eld_tendermint_types::Commit {
+            height: 0,
+            round: 0,
+            block_id: eld_tendermint_types::BlockId::default(),
+            signatures: Vec::new(),
+        }
+    };
+    if let Err(err) = reactors.consensus.switch_to_consensus(state, &seen_commit) {
+        let err_text = err.to_string();
+        log_line(
+            Level::Error,
+            "consensus",
+            "SwitchToConsensus failed",
+            &[("err", err_text.as_str())],
+        );
+        return;
+    }
+    if let Some(home) = reactors.restore_home.take() {
+        if let Err(err) = crate::disc_data::clear_restore_marker(&home) {
+            let err_text = err.to_string();
+            log_line(
+                Level::Error,
+                "main",
+                "failed to clear restore marker after sync",
+                &[("err", err_text.as_str())],
+            );
+        }
+    }
 }
 
 fn open_tx_index(config: &Config) -> Result<Option<Arc<TxIndex<RocksDb>>>, Error> {

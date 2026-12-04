@@ -200,6 +200,8 @@ struct Inner<E: ExecApp, C: MempoolApp, D: Db> {
     pending_has_votes: Vec<Vote>,
     /// `HasVote` keys already given to the current peers.
     announced_has_votes: HashSet<HasVoteKey>,
+    /// Go `waitSync`: no rounds until [`Reactor::switch_to_consensus`].
+    wait_sync: bool,
 }
 
 /// Local validators plus the peer state used to gossip on a [`Switch`].
@@ -228,6 +230,12 @@ where
 {
     #[must_use]
     pub fn new(nodes: Vec<Node<E, C, D>>) -> Self {
+        Self::new_with_wait_sync(nodes, false)
+    }
+
+    /// Like [`Self::new`], with Go `waitSync` when `wait_sync` is true.
+    #[must_use]
+    pub fn new_with_wait_sync(nodes: Vec<Node<E, C, D>>, wait_sync: bool) -> Self {
         let validator_count = i64::try_from(nodes.first().map(Node::validator_count).unwrap_or(0))
             .unwrap_or(i64::MAX);
         let n = nodes.len();
@@ -241,13 +249,53 @@ where
                 validator_count,
                 pending_has_votes: Vec::new(),
                 announced_has_votes: HashSet::new(),
+                wait_sync,
             })),
         }
+    }
+
+    /// Go `Reactor.WaitSync`.
+    #[must_use]
+    pub fn wait_sync(&self) -> bool {
+        lock(&self.inner).wait_sync
+    }
+
+    /// Go `SwitchToConsensus` after fast sync catches the tip.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when a local node cannot rebuild `LastCommit`.
+    pub fn switch_to_consensus(
+        &self,
+        state: eld_tendermint_state::State,
+        seen_commit: &Commit,
+    ) -> Result<(), crate::error::Error> {
+        let mut inner = lock(&self.inner);
+        if !inner.wait_sync {
+            return Ok(());
+        }
+        for node in &mut inner.nodes {
+            node.switch_to_state(state.clone(), seen_commit)?;
+        }
+        inner.announced = vec![None; inner.nodes.len()];
+        inner.wait_sync = false;
+        let height = state.last_block_height.to_string();
+        log_line(
+            Level::Info,
+            "consensus",
+            "fast sync complete, starting consensus",
+            &[("height", height.as_str())],
+        );
+        Ok(())
     }
 
     /// Drain local outboxes, gossip anything peers are missing, and fire due timeouts.
     pub fn poll(&self, switch: &Switch) {
         let mut inner = lock(&self.inner);
+        if inner.wait_sync {
+            inner.sync_peers_waiting(switch);
+            return;
+        }
         inner.fire_due_timeouts();
         inner.drain_outboxes();
         inner.sync_peers(switch);
@@ -442,6 +490,15 @@ impl<E: ExecApp, C: MempoolApp, D: Db> Inner<E, C, D> {
             for node in &self.nodes {
                 let _ = switch.try_send(&info.id, STATE_CHANNEL, &round_step_message(node));
             }
+        }
+    }
+
+    /// Track peers while waiting for fast sync. Do not announce a round step yet.
+    fn sync_peers_waiting(&mut self, switch: &Switch) {
+        for info in switch.peers() {
+            self.peers
+                .entry(info.id.clone())
+                .or_insert_with(PeerState::new);
         }
     }
 
@@ -765,6 +822,11 @@ impl<E: ExecApp, C: MempoolApp, D: Db> Inner<E, C, D> {
         self.peers
             .entry(peer_id.to_owned())
             .or_insert_with(PeerState::new);
+        if self.wait_sync
+            && (ch_id == DATA_CHANNEL || ch_id == VOTE_CHANNEL || ch_id == VOTE_SET_BITS_CHANNEL)
+        {
+            return true;
+        }
         match (ch_id, sum) {
             (STATE_CHANNEL, message::Sum::NewRoundStep(msg)) => {
                 if let Some(peer) = self.peers.get_mut(peer_id) {
@@ -776,6 +838,9 @@ impl<E: ExecApp, C: MempoolApp, D: Db> Inner<E, C, D> {
                 self.apply_new_valid_block(peer_id, &msg);
             }
             (STATE_CHANNEL, message::Sum::VoteSetMaj23(msg)) => {
+                if self.wait_sync {
+                    return true;
+                }
                 if !self.apply_vote_set_maj23(switch, peer_id, &msg) {
                     return false;
                 }
