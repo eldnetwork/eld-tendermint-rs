@@ -129,22 +129,39 @@ impl<A: App, D: Db> Reactor<A, D> {
     #[must_use]
     pub fn last_commit_for_switch(&self, height: i64) -> Option<Commit> {
         let inner = lock(&self.inner);
-        if let Some(seen) = inner.blocks.load_seen_commit(height) {
-            if seen.signatures.iter().any(CommitSig::for_block) {
-                return Some(seen);
+        commit_for_switch(&inner, height)
+    }
+
+    /// State and commit for [`SwitchToConsensus`] when both are ready.
+    ///
+    /// Ready when the commit for the applied height is available, and either
+    /// [`Self::is_caught_up`] or the peer tip is already buffered (its
+    /// `last_commit` is what handoff needs; peers may drop after delivering it).
+    /// Height 0 uses an empty commit once caught up (no prior block).
+    #[must_use]
+    pub fn ready_for_consensus(&self) -> Option<(State, Commit)> {
+        let inner = lock(&self.inner);
+        let height = inner.blocks.height();
+        if height == 0 {
+            if !inner.pool.is_caught_up(height) {
+                return None;
             }
+            return Some((
+                inner.state.clone(),
+                Commit {
+                    height: 0,
+                    round: 0,
+                    block_id: BlockId::default(),
+                    signatures: Vec::new(),
+                },
+            ));
         }
-        if let Some(commit) = inner.pool.buffered_last_commit(height + 1) {
-            return Some(commit);
+        let commit = commit_for_switch(&inner, height)?;
+        let tip_buffered = inner.pool.buffered_last_commit(height + 1).is_some();
+        if !inner.pool.is_caught_up(height) && !tip_buffered {
+            return None;
         }
-        if let Some(commit) = inner
-            .blocks
-            .load_block(height + 1)
-            .and_then(|block| block.last_commit)
-        {
-            return Some(commit);
-        }
-        inner.blocks.load_block_commit(height)
+        Some((inner.state.clone(), commit))
     }
 
     /// Send status and block requests for the peers on `switch`.
@@ -283,7 +300,9 @@ impl<A: App, D: Db> Inner<A, D> {
                 let block = *block;
                 let max_peer = self.pool.max_peer_height();
                 // Leave the peer tip for consensus (Go stops at maxPeerHeight - 1).
-                if max_peer > 0 && block.header.height >= max_peer {
+                // With no peers, defer rather than apply — handoff still needs
+                // that block's last_commit.
+                if max_peer == 0 || block.header.height >= max_peer {
                     self.pool.defer_block(peer_id, block);
                     return Outcome::Ok;
                 }
@@ -300,13 +319,16 @@ impl<A: App, D: Db> Inner<A, D> {
 
     /// Apply buffered blocks that are now the next height.
     ///
+    /// Stops at the peer tip. With no peers, does not drain a deferred tip —
+    /// [`Reactor::ready_for_consensus`] still needs its `last_commit`.
+    ///
     /// Returns the peer ids whose blocks failed the commit or `ApplyBlock` check.
     fn apply_ready(&mut self) -> Vec<String> {
         let mut stopped = Vec::new();
         loop {
             let next = self.blocks.height() + 1;
             let max_peer = self.pool.max_peer_height();
-            if max_peer > 0 && next >= max_peer {
+            if max_peer == 0 || next >= max_peer {
                 break;
             }
             let Some(buffered) = self.pool.pop_next(next) else {
@@ -379,6 +401,25 @@ impl<A: App, D: Db> Inner<A, D> {
         };
         commit.block_id == meta.block_id
     }
+}
+
+fn commit_for_switch<A: App, D: Db>(inner: &Inner<A, D>, height: i64) -> Option<Commit> {
+    if let Some(seen) = inner.blocks.load_seen_commit(height) {
+        if seen.signatures.iter().any(CommitSig::for_block) {
+            return Some(seen);
+        }
+    }
+    if let Some(commit) = inner.pool.buffered_last_commit(height + 1) {
+        return Some(commit);
+    }
+    if let Some(commit) = inner
+        .blocks
+        .load_block(height + 1)
+        .and_then(|block| block.last_commit)
+    {
+        return Some(commit);
+    }
+    inner.blocks.load_block_commit(height)
 }
 
 fn reject(peer_id: &str, err: Error) -> String {

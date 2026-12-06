@@ -318,6 +318,93 @@ fn empty_peer_catches_up_within_one_of_tip() {
 }
 
 #[test]
+fn ready_for_consensus_uses_buffered_tip_last_commit() {
+    let genesis = genesis_state();
+    let mut seeded = Chain::new(genesis.clone());
+    seeded.extend(3);
+    let tip = seeded.blocks.load_block(3).expect("tip block");
+    let tip_commit = tip.last_commit.clone().expect("tip last_commit");
+    let behind = Chain::new(genesis);
+    let ahead = seeded.reactor();
+    let syncer = behind.reactor();
+    let ahead_switch = switch_for(&ahead);
+    let syncer_switch = switch_for(&syncer);
+    link(&ahead_switch, &syncer_switch);
+
+    let start = Instant::now();
+    let ready = loop {
+        ahead.poll(&ahead_switch);
+        syncer.poll(&syncer_switch);
+        if let Some(ready) = syncer.ready_for_consensus() {
+            break ready;
+        }
+        if start.elapsed() >= Duration::from_secs(5) {
+            panic!(
+                "not ready: height {} caught_up {}",
+                syncer.height(),
+                syncer.is_caught_up()
+            );
+        }
+        thread::sleep(Duration::from_millis(2));
+    };
+
+    assert_eq!(syncer.height(), 2);
+    assert_eq!(ready.0.last_block_height, 2);
+    assert_eq!(ready.1, tip_commit);
+    assert_eq!(
+        syncer.last_commit_for_switch(2).expect("commit"),
+        tip_commit
+    );
+}
+
+#[test]
+fn deferred_tip_survives_peer_disconnect() {
+    let genesis = genesis_state();
+    let mut seeded = Chain::new(genesis.clone());
+    seeded.extend(3);
+    let tip_commit = seeded
+        .blocks
+        .load_block(3)
+        .expect("tip")
+        .last_commit
+        .clone()
+        .expect("tip last_commit");
+    let behind = Chain::new(genesis);
+    let ahead = seeded.reactor();
+    let syncer = behind.reactor();
+    let ahead_switch = switch_for(&ahead);
+    let syncer_switch = switch_for(&syncer);
+    link(&ahead_switch, &syncer_switch);
+
+    let start = Instant::now();
+    while syncer.ready_for_consensus().is_none() {
+        ahead.poll(&ahead_switch);
+        syncer.poll(&syncer_switch);
+        assert!(
+            start.elapsed() < Duration::from_secs(5),
+            "timed out before tip buffered"
+        );
+        thread::sleep(Duration::from_millis(2));
+    }
+    assert_eq!(syncer.height(), 2);
+
+    for peer in syncer_switch.peers() {
+        syncer_switch.stop_peer(&peer.id);
+    }
+    syncer.poll(&syncer_switch);
+
+    assert_eq!(
+        syncer.height(),
+        2,
+        "must not apply deferred tip after peers drop"
+    );
+    let ready = syncer
+        .ready_for_consensus()
+        .expect("tip last_commit still available after disconnect");
+    assert_eq!(ready.1, tip_commit);
+}
+
+#[test]
 fn bad_commit_stops_the_sender() {
     let mut chain = Chain::new(genesis_state());
     chain.extend(1);

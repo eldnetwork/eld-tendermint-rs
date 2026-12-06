@@ -595,9 +595,7 @@ fn spawn_poll(
             if reactors.consensus.wait_sync() {
                 if let Some(blockchain) = &reactors.blockchain {
                     blockchain.poll(&switch);
-                    if blockchain.is_caught_up() {
-                        try_switch_to_consensus(&mut reactors);
-                    }
+                    try_switch_to_consensus(&mut reactors);
                 }
             } else {
                 reactors.consensus.poll(&switch);
@@ -618,28 +616,8 @@ fn try_switch_to_consensus(reactors: &mut PollReactors) {
     let Some(blockchain) = &reactors.blockchain else {
         return;
     };
-    let state = blockchain.state();
-    let seen_commit = if state.last_block_height > 0 {
-        match blockchain.last_commit_for_switch(state.last_block_height) {
-            Some(commit) => commit,
-            None => {
-                let height = state.last_block_height.to_string();
-                log_line(
-                    Level::Error,
-                    "consensus",
-                    "fast sync caught up but last commit missing",
-                    &[("height", height.as_str())],
-                );
-                return;
-            }
-        }
-    } else {
-        eld_tendermint_types::Commit {
-            height: 0,
-            round: 0,
-            block_id: eld_tendermint_types::BlockId::default(),
-            signatures: Vec::new(),
-        }
+    let Some((state, seen_commit)) = blockchain.ready_for_consensus() else {
+        return;
     };
     if let Err(err) = reactors.consensus.switch_to_consensus(state, &seen_commit) {
         let err_text = err.to_string();
@@ -651,6 +629,12 @@ fn try_switch_to_consensus(reactors: &mut PollReactors) {
         );
         return;
     }
+    log_line(
+        Level::Info,
+        "consensus",
+        "starting consensus after fast sync",
+        &[],
+    );
     if let Some(home) = reactors.restore_home.take() {
         if let Err(err) = crate::disc_data::clear_restore_marker(&home) {
             let err_text = err.to_string();
