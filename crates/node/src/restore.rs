@@ -4,8 +4,8 @@
 //!
 //! The start-mode choice lives in `node`.
 
-use std::fs::{self, OpenOptions};
-use std::io::{self, Write};
+use std::fs;
+use std::io;
 use std::path::Path;
 use std::sync::Arc;
 
@@ -43,7 +43,8 @@ pub(crate) fn prepare_restore(home: &Path, proxy_app: Option<&str>) -> Result<Pr
     let saved_state = read_if_file(&state_path)?;
     crate::reset::unsafe_reset_all(home, true)?;
     if let Some(bytes) = saved_state {
-        write_privval_state(&state_path, &bytes)?;
+        // Keep height; clear round/step so consensus can sign again at that height.
+        FilePV::save_restore_sign_state(&state_path, &bytes).map_err(fail)?;
     }
 
     let genesis = config.load_genesis().map_err(fail)?;
@@ -203,24 +204,6 @@ fn read_if_file(path: &Path) -> Result<Option<Vec<u8>>, Error> {
     }
 }
 
-fn write_privval_state(path: &Path, bytes: &[u8]) -> Result<(), Error> {
-    if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent)
-            .map_err(|err| Error::new(format!("failed to create {}: {err}", parent.display())))?;
-    }
-    let mut file = OpenOptions::new()
-        .create(true)
-        .write(true)
-        .truncate(true)
-        .open(path)
-        .map_err(|err| Error::new(format!("failed to open {}: {err}", path.display())))?;
-    file.write_all(bytes)
-        .map_err(|err| Error::new(format!("failed to write {}: {err}", path.display())))?;
-    file.sync_all()
-        .map_err(|err| Error::new(format!("failed to sync {}: {err}", path.display())))?;
-    Ok(())
-}
-
 #[cfg(test)]
 mod tests {
     use std::fs;
@@ -354,8 +337,10 @@ mod tests {
         )
         .unwrap();
         assert_eq!(pv.last_sign_state.height, 15);
-        assert_eq!(pv.last_sign_state.round, 2);
-        assert_eq!(pv.last_sign_state.step, 3);
+        assert_eq!(pv.last_sign_state.round, 0);
+        assert_eq!(pv.last_sign_state.step, 0);
+        assert!(pv.last_sign_state.signature.is_none());
+        assert!(pv.last_sign_state.sign_bytes.is_none());
     }
 
     fn sample_summary() -> (SummaryHeader, SummaryBody) {
