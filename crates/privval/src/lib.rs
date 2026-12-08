@@ -225,6 +225,28 @@ impl FilePV {
         write_atomic(state_path.as_ref(), &state.to_json())
     }
 
+    /// After a restore wipe: keep the last signed height from `previous` JSON,
+    /// set round and step to 0, and drop signature / sign bytes.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when `previous` is not a last-sign-state document or the
+    /// atomic write fails.
+    pub fn save_restore_sign_state(
+        state_path: impl AsRef<Path>,
+        previous: &[u8],
+    ) -> Result<(), Error> {
+        let previous = FilePVLastSignState::from_json(previous)?;
+        let state = FilePVLastSignState {
+            height: previous.height,
+            round: 0,
+            step: STEP_NONE,
+            signature: None,
+            sign_bytes: None,
+        };
+        write_atomic(state_path.as_ref(), &state.to_json())
+    }
+
     /// `FilePV.GetPubKey`.
     #[must_use]
     pub fn get_pub_key(&self) -> PubKey {

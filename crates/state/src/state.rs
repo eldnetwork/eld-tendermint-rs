@@ -3,7 +3,8 @@
 use prost::Message;
 
 use eld_tendermint_types::{
-    BlockId, ChainId, ConsensusParams, ConsensusVersion, Time, Validator, ValidatorSet,
+    BlockId, ChainId, ConsensusParams, ConsensusVersion, SummaryHeader, Time, Validator,
+    ValidatorSet,
 };
 
 use crate::error::Error;
@@ -79,6 +80,43 @@ pub fn make_genesis_state(genesis: &mut GenesisDoc) -> Result<State, Error> {
         last_height_consensus_params_changed: genesis.initial_height,
         last_results_hash: Vec::new(),
         app_hash: genesis.app_hash.clone(),
+    })
+}
+
+/// Builds committed state from a verified restore summary header.
+///
+/// `last_block_height` is `end_height`. `last_validators` copies the header
+/// validators (the summary does not carry a separate last set).
+/// `last_block_time` must be the end-height block's header time so the next
+/// synced block can pass `validate_block`'s time check.
+///
+/// # Errors
+///
+/// Returns a validator-set error when copying sets fails.
+pub fn make_summary_state(
+    header: &SummaryHeader,
+    chain_id: ChainId,
+    initial_height: i64,
+    last_block_time: Time,
+) -> Result<State, Error> {
+    Ok(State {
+        version: StateVersion {
+            consensus: ConsensusVersion::default(),
+            software: TM_CORE_SEMVER.to_owned(),
+        },
+        chain_id,
+        initial_height,
+        last_block_height: header.end_height,
+        last_block_id: header.last_block_id.clone(),
+        last_block_time,
+        next_validators: header.next_validators.copy(),
+        validators: header.validators.copy(),
+        last_validators: header.validators.copy(),
+        last_height_validators_changed: header.last_height_validators_changed,
+        consensus_params: header.consensus_params.clone(),
+        last_height_consensus_params_changed: header.last_height_consensus_params_changed,
+        last_results_hash: header.last_results_hash.as_bytes().to_vec(),
+        app_hash: header.app_hash.as_bytes().to_vec(),
     })
 }
 

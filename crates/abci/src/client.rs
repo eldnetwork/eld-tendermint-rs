@@ -9,9 +9,9 @@ use std::net::{TcpStream, ToSocketAddrs};
 use eld_tendermint_proto::abci::{
     Request, RequestBeginBlock, RequestCheckTx, RequestCommit, RequestContent, RequestDeliverTx,
     RequestEcho, RequestEndBlock, RequestFlush, RequestInfo, RequestInitChain, RequestQuery,
-    Response, ResponseBeginBlock, ResponseCheckTx, ResponseCommit, ResponseContent,
-    ResponseDeliverTx, ResponseEcho, ResponseEndBlock, ResponseInfo, ResponseInitChain,
-    ResponseQuery, request, response,
+    RequestRestoreAppState, Response, ResponseBeginBlock, ResponseCheckTx, ResponseCommit,
+    ResponseContent, ResponseDeliverTx, ResponseEcho, ResponseEndBlock, ResponseInfo,
+    ResponseInitChain, ResponseQuery, ResponseRestoreAppState, request, response,
 };
 use eld_tendermint_proto::content::Message as ContentMessage;
 
@@ -170,6 +170,21 @@ impl SocketClient {
     pub fn init_chain(&mut self, req: RequestInitChain) -> Result<ResponseInitChain, Error> {
         self.call(request::Value::InitChain(req), |value| match value {
             response::Value::InitChain(init_chain) => Ok(init_chain),
+            _ => Err(Error::MismatchedResponse),
+        })
+    }
+
+    /// `RestoreAppStateSync`. Installs summary appstate on the local app.
+    ///
+    /// # Errors
+    ///
+    /// Returns an I/O, exception, or [`Error::MismatchedResponse`] error.
+    pub fn restore_app_state(
+        &mut self,
+        req: RequestRestoreAppState,
+    ) -> Result<ResponseRestoreAppState, Error> {
+        self.call(request::Value::RestoreAppState(req), |value| match value {
+            response::Value::RestoreAppState(restore) => Ok(restore),
             _ => Err(Error::MismatchedResponse),
         })
     }

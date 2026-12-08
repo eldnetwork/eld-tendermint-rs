@@ -544,6 +544,9 @@ pub struct AppStateSnapshot {
     pub capacity_validators: ::prost::alloc::vec::Vec<AppCapacityValidator>,
     #[prost(message, optional, tag = "13")]
     pub active_capacity_validator: ::core::option::Option<AppActiveCapacityValidator>,
+    /// Failed VerifiedProof counts per capacity provider (hashed into app_hash).
+    #[prost(message, repeated, tag = "14")]
+    pub failed_proof_counts: ::prost::alloc::vec::Vec<AppFailedProofCount>,
 }
 #[derive(Clone, PartialEq, ::prost::Message)]
 pub struct AppStateRecord {
@@ -595,6 +598,16 @@ pub struct AppCapacityValidator {
     pub registered_block: u64,
     #[prost(uint64, tag = "11")]
     pub registration_duration: u64,
+    /// Tendermint peer id of the node that holds this provider's capacity (20 bytes).
+    #[prost(bytes = "vec", tag = "12")]
+    pub node_id: ::prost::alloc::vec::Vec<u8>,
+}
+#[derive(Clone, PartialEq, ::prost::Message)]
+pub struct AppFailedProofCount {
+    #[prost(bytes = "vec", tag = "1")]
+    pub address: ::prost::alloc::vec::Vec<u8>,
+    #[prost(uint32, tag = "2")]
+    pub count: u32,
 }
 #[derive(Clone, PartialEq, ::prost::Message)]
 pub struct AppActiveCapacityValidator {

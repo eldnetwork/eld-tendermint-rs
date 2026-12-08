@@ -37,7 +37,9 @@ use eld_tendermint_store::{BlockStore, RocksDb};
 use eld_tendermint_types::{BLOCK_PROTOCOL, Level, log_line, upper_hex};
 
 use crate::app::{AbciApp, info_request};
+use crate::boot_mode::{BootMode, PreparedNode, detect_boot_mode};
 use crate::error::{Error, fail};
+use crate::restore::prepare_restore;
 use crate::rpc::NodeStatus;
 use crate::ws::{CommitPublisher, SubscriptionHub};
 
@@ -105,6 +107,17 @@ impl Drop for NodeProcess {
 }
 
 fn boot(home: &Path, proxy_app: Option<&str>) -> Result<NodeProcess, Error> {
+    let mut mode = detect_boot_mode(home)?;
+    loop {
+        mode = match mode {
+            BootMode::Fresh => BootMode::Running(prepare_fresh(home, proxy_app)?),
+            BootMode::Restore => BootMode::Running(prepare_restore(home, proxy_app)?),
+            BootMode::Running(prepared) => return start_from_existing_state(prepared),
+        };
+    }
+}
+
+fn prepare_fresh(home: &Path, proxy_app: Option<&str>) -> Result<PreparedNode, Error> {
     let mut config = load_home(home).map_err(fail)?;
     if let Some(proxy_app) = proxy_app {
         config.base.proxy_app = proxy_app.to_owned();
@@ -164,7 +177,37 @@ fn boot(home: &Path, proxy_app: Option<&str>) -> Result<NodeProcess, Error> {
             ],
         );
     }
+    Ok(PreparedNode {
+        config,
+        genesis,
+        node_key,
+        node_id,
+        pv,
+        block_store,
+        state_store,
+        app,
+        state,
+        restore_home: None,
+    })
+}
+
+fn start_from_existing_state(prepared: PreparedNode) -> Result<NodeProcess, Error> {
+    let PreparedNode {
+        config,
+        genesis,
+        node_key,
+        node_id,
+        pv,
+        block_store,
+        state_store,
+        app,
+        state,
+        restore_home,
+    } = prepared;
     let fast_sync = config.base.fast_sync && config.fastsync.version == "v0";
+    // Fresh keeps today's path (consensus starts immediately). Restore waits for
+    // blockchain fast sync before SwitchToConsensus (Go waitSync).
+    let wait_sync = restore_home.is_some() && fast_sync;
     let tx_index = open_tx_index(&config)?;
     let tx_for_reactors = tx_index
         .as_ref()
@@ -239,12 +282,13 @@ fn boot(home: &Path, proxy_app: Option<&str>) -> Result<NodeProcess, Error> {
             evidence: Some(evidence_for_node),
             tx_index: tx_for_reactors,
             events,
+            wait_sync,
         },
     )
     .map_err(fail)?;
     let node_mempool = node.mempool();
     let mempool_reactor = MempoolReactor::from_shared(Arc::clone(&node_mempool));
-    let consensus = ConsensusReactor::new(vec![node]);
+    let consensus = ConsensusReactor::new_with_wait_sync(vec![node], wait_sync);
     let pex = PexReactor::new(
         AddrBook::open(config.p2p.addr_book_file()),
         node_key.clone(),
@@ -328,6 +372,7 @@ fn boot(home: &Path, proxy_app: Option<&str>) -> Result<NodeProcess, Error> {
             blockchain,
             evidence: evidence_reactor,
             content,
+            restore_home,
         },
     );
     let prune = spawn_catch_up(
@@ -537,26 +582,70 @@ struct PollReactors {
     blockchain: Option<BlockchainReactor<AbciApp, RocksDb>>,
     evidence: EvidenceReactor<RocksDb>,
     content: ContentReactor<AbciApp>,
+    restore_home: Option<std::path::PathBuf>,
 }
 
 fn spawn_poll(
     running: Arc<AtomicBool>,
     switch: Arc<Switch>,
-    reactors: PollReactors,
+    mut reactors: PollReactors,
 ) -> JoinHandle<()> {
     thread::spawn(move || {
         while running.load(Ordering::SeqCst) {
-            reactors.consensus.poll(&switch);
+            if reactors.consensus.wait_sync() {
+                if let Some(blockchain) = &reactors.blockchain {
+                    blockchain.poll(&switch);
+                    try_switch_to_consensus(&mut reactors);
+                }
+            } else {
+                reactors.consensus.poll(&switch);
+                if let Some(blockchain) = &reactors.blockchain {
+                    blockchain.poll(&switch);
+                }
+            }
             reactors.mempool.poll(&switch);
             reactors.pex.poll(&switch);
-            if let Some(blockchain) = &reactors.blockchain {
-                blockchain.poll(&switch);
-            }
             reactors.evidence.poll(&switch);
             reactors.content.poll(&switch);
             thread::sleep(Duration::from_millis(5));
         }
     })
+}
+
+fn try_switch_to_consensus(reactors: &mut PollReactors) {
+    let Some(blockchain) = &reactors.blockchain else {
+        return;
+    };
+    let Some((state, seen_commit)) = blockchain.ready_for_consensus() else {
+        return;
+    };
+    if let Err(err) = reactors.consensus.switch_to_consensus(state, &seen_commit) {
+        let err_text = err.to_string();
+        log_line(
+            Level::Error,
+            "consensus",
+            "SwitchToConsensus failed",
+            &[("err", err_text.as_str())],
+        );
+        return;
+    }
+    log_line(
+        Level::Info,
+        "consensus",
+        "starting consensus after fast sync",
+        &[],
+    );
+    if let Some(home) = reactors.restore_home.take() {
+        if let Err(err) = crate::disc_data::clear_restore_marker(&home) {
+            let err_text = err.to_string();
+            log_line(
+                Level::Error,
+                "main",
+                "failed to clear restore marker after sync",
+                &[("err", err_text.as_str())],
+            );
+        }
+    }
 }
 
 fn open_tx_index(config: &Config) -> Result<Option<Arc<TxIndex<RocksDb>>>, Error> {
@@ -586,7 +675,7 @@ fn open_state_store(config: &Config) -> Result<StateStore<RocksDb>, Error> {
 /// `dialRetryIntervalSeconds`. `mustConnect` is false, so a failed dial retries.
 const DIAL_RETRY_INTERVAL: Duration = Duration::from_secs(3);
 
-fn connect_app(proxy_app: &str) -> Result<AbciApp, Error> {
+pub(crate) fn connect_app(proxy_app: &str) -> Result<AbciApp, Error> {
     log_line(
         Level::Info,
         "proxy",
@@ -741,5 +830,192 @@ fn non_empty(value: &str, flag: &str) -> Result<String, Error> {
         Err(Error::new(format!("missing value for {flag}")))
     } else {
         Ok(value.to_owned())
+    }
+}
+
+#[cfg(test)]
+pub(crate) static LOG_TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+#[cfg(test)]
+mod tests {
+    use std::fs;
+    use std::path::PathBuf;
+    use std::sync::{Arc, Mutex, MutexGuard};
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    use eld_tendermint_privval::FilePV;
+    use eld_tendermint_state::make_genesis_state;
+    use eld_tendermint_store::Db;
+    use eld_tendermint_types::{GenesisDoc, set_log_capture};
+
+    use super::{RocksDb, StateStore};
+    use crate::boot_mode::{BootMode, detect_boot_mode};
+    use crate::disc_data::DiscDataFinder;
+
+    fn lock() -> MutexGuard<'static, ()> {
+        super::LOG_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|err| err.into_inner())
+    }
+
+    struct Capture(Arc<Mutex<String>>);
+
+    impl Capture {
+        fn start() -> Self {
+            let buf = Arc::new(Mutex::new(String::new()));
+            set_log_capture(Some(Arc::clone(&buf)));
+            Self(buf)
+        }
+
+        fn text(&self) -> String {
+            self.0.lock().unwrap().clone()
+        }
+    }
+
+    impl Drop for Capture {
+        fn drop(&mut self) {
+            set_log_capture(None);
+        }
+    }
+
+    struct TempHome(PathBuf);
+
+    impl TempHome {
+        fn new(name: &str) -> Self {
+            let nanos = SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap()
+                .as_nanos();
+            let path = std::env::temp_dir().join(format!("eld-tm-start-{nanos}-{name}"));
+            fs::create_dir_all(path.join("config")).unwrap();
+            fs::create_dir_all(path.join("data")).unwrap();
+            fs::write(
+                path.join("config/config.toml"),
+                b"moniker = \"restore-stub\"\n",
+            )
+            .unwrap();
+            Self(path)
+        }
+    }
+
+    impl Drop for TempHome {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
+    const GENESIS: &str = r#"{
+        "genesis_time": "2019-10-13T16:14:44Z",
+        "chain_id": "test-chain-QDKdJr",
+        "initial_height": "1",
+        "consensus_params": null,
+        "validators": [{
+            "pub_key":{"type":"tendermint/PubKeyEd25519","value":"AT/+aaL1eB0477Mud9JMm8Sh8BIvOYlPGC9KkIUmFaE="},
+            "power":"10",
+            "name":""
+        }],
+        "app_hash":""
+    }"#;
+
+    #[test]
+    fn empty_home_is_fresh() {
+        let _guard = lock();
+        let home = TempHome::new("empty");
+        let pv = FilePV::load_or_gen_file_pv(
+            home.0.join("config/priv_validator_key.json"),
+            home.0.join("data/priv_validator_state.json"),
+        )
+        .unwrap();
+        assert_eq!(pv.last_sign_state.height, 0);
+        assert!(
+            !DiscDataFinder::new(&home.0)
+                .run()
+                .unwrap()
+                .suggests_restore()
+        );
+        assert!(matches!(
+            detect_boot_mode(&home.0).unwrap(),
+            BootMode::Fresh
+        ));
+    }
+
+    #[test]
+    fn residual_data_selects_restore() {
+        let _guard = lock();
+        let home = TempHome::new("residual");
+        write_state(&home, 7);
+        write_block_height(&home, 1, 4);
+        fs::create_dir_all(home.0.join("data/cs.wal")).unwrap();
+        fs::write(home.0.join("data/cs.wal/wal"), b"wal").unwrap();
+        fs::write(home.0.join("restore_in_progress"), b"marker").unwrap();
+        write_privval(&home, 12, 1, 2);
+        fs::create_dir_all(home.0.join("data/evidence.db")).unwrap();
+
+        let buf = Capture::start();
+        let mode = detect_boot_mode(&home.0).unwrap();
+
+        assert!(matches!(mode, BootMode::Restore));
+        let text = buf.text();
+        assert!(
+            text.contains("detected=restore") && text.contains("using=restore"),
+            "{text}"
+        );
+        assert!(text.contains("marker"), "{text}");
+        assert!(text.contains("state=7"), "{text}");
+        assert!(text.contains("blocks=4/1"), "{text}");
+        assert!(text.contains("privval=12/1/2"), "{text}");
+        assert!(text.contains("wal"), "{text}");
+        assert!(text.contains("evidence.db"), "{text}");
+    }
+
+    #[test]
+    fn goleveldb_blockstore_selects_restore() {
+        let _guard = lock();
+        let home = TempHome::new("golevel");
+        let dir = home.0.join("data/blockstore");
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(dir.join("CURRENT"), b"MANIFEST-000001\n").unwrap();
+        fs::write(dir.join("LOG"), b"log\n").unwrap();
+        fs::write(dir.join("000001.ldb"), b"x").unwrap();
+
+        let buf = Capture::start();
+        let mode = detect_boot_mode(&home.0).unwrap();
+        assert!(matches!(mode, BootMode::Restore));
+        let text = buf.text();
+        assert!(text.contains("detected=restore"), "{text}");
+        assert!(text.contains("using=restore"), "{text}");
+        assert!(text.contains("blockstore-unreadable"), "{text}");
+    }
+
+    fn write_privval(home: &TempHome, height: i64, round: i32, step: i8) {
+        let mut pv = FilePV::load_or_gen_file_pv(
+            home.0.join("config/priv_validator_key.json"),
+            home.0.join("data/priv_validator_state.json"),
+        )
+        .unwrap();
+        pv.last_sign_state.height = height;
+        pv.last_sign_state.round = round;
+        pv.last_sign_state.step = step;
+        pv.save_state().unwrap();
+    }
+
+    fn write_state(home: &TempHome, height: i64) {
+        let mut genesis = GenesisDoc::from_json(GENESIS.as_bytes()).unwrap();
+        let mut state = make_genesis_state(&mut genesis).unwrap();
+        state.last_block_height = height;
+        let db = RocksDb::open(home.0.join("data/state")).unwrap();
+        StateStore::new(db).save(&state).unwrap();
+    }
+
+    fn write_block_height(home: &TempHome, base: i64, height: i64) {
+        let db = RocksDb::open(home.0.join("data/blockstore")).unwrap();
+        // `tendermint.store.BlockStoreState`: field 1 base, field 2 height, both varints.
+        let bytes = [
+            0x08,
+            u8::try_from(base).unwrap(),
+            0x10,
+            u8::try_from(height).unwrap(),
+        ];
+        db.set_sync(b"blockStore", &bytes).unwrap();
     }
 }

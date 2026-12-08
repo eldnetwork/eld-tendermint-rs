@@ -5,6 +5,7 @@ use std::path::Path;
 
 use eld_tendermint_config::load_home;
 use eld_tendermint_privval::FilePV;
+use eld_tendermint_types::{Level, log_line};
 
 use crate::error::{Error, fail};
 
@@ -18,6 +19,7 @@ use crate::error::{Error, fail};
 ///
 /// Returns an error when the home config cannot be loaded or a delete or write fails.
 pub(crate) fn unsafe_reset_all(home: &Path, keep_addr_book: bool) -> Result<(), Error> {
+    log_line(Level::Info, "main", "Wiping chain data", &[]);
     let config = load_home(home).map_err(fail)?;
     let db_dir = config.db_dir();
     remove_dir_if_present(&db_dir)?;

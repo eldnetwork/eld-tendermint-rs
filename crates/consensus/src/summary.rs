@@ -55,8 +55,9 @@ impl<D: Db> SummaryManager<D> {
 
     /// Asks the app for the snapshot at `frontier` and stores the summary.
     ///
-    /// `block_id` is block 1. The committed height has to be `frontier`. A query
-    /// error, a non-zero code, or an empty snapshot is logged and not stored.
+    /// `block_id` is the full id of the block at `frontier`. The committed height
+    /// has to be `frontier`. A query error, a non-zero code, or an empty snapshot
+    /// is logged and not stored.
     pub fn update_summary(&self, frontier: i64, state: &State, block_id: BlockId) {
         let token = match std::env::var(SNAPSHOT_QUERY_TOKEN_KEY) {
             Ok(token) if !token.is_empty() => token,

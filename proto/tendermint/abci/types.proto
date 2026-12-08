@@ -38,6 +38,7 @@ message Request {
     RequestLoadSnapshotChunk  load_snapshot_chunk  = 14;
     RequestApplySnapshotChunk apply_snapshot_chunk = 15;
     RequestContent            content              = 16;
+    RequestRestoreAppState    restore_app_state    = 17;
   }
 }
 
@@ -134,6 +135,15 @@ message RequestContent {
   tendermint.content.Message message = 2;
 }
 
+// Install compressed app state from a summary body during restore.
+// `appstate` is SummaryBody.state_snapshot (zstd AppStateSnapshot).
+message RequestRestoreAppState {
+  int64  height   = 1;
+  bytes  app_hash = 2;
+  bytes  appstate = 3;
+  string chain_id = 4;
+}
+
 //----------------------------------------
 // Response types
 
@@ -156,6 +166,7 @@ message Response {
     ResponseLoadSnapshotChunk  load_snapshot_chunk  = 15;
     ResponseApplySnapshotChunk apply_snapshot_chunk = 16;
     ResponseContent            content              = 17;
+    ResponseRestoreAppState    restore_app_state    = 18;
   }
 }
 
@@ -168,6 +179,13 @@ message ResponseException {
 // A refusal is `ResponseException`, same as the other ABCI calls.
 message ResponseContent {
   tendermint.content.Message message = 1;
+}
+
+// Reply to `RequestRestoreAppState`. `code` 0 means success.
+message ResponseRestoreAppState {
+  uint32 code     = 1;
+  string log      = 2;  // nondeterministic
+  bytes  app_hash = 3;
 }
 
 message ResponseEcho {
@@ -431,4 +449,5 @@ service ABCIApplication {
       returns (ResponseLoadSnapshotChunk);
   rpc ApplySnapshotChunk(RequestApplySnapshotChunk)
       returns (ResponseApplySnapshotChunk);
+  rpc RestoreAppState(RequestRestoreAppState) returns (ResponseRestoreAppState);
 }

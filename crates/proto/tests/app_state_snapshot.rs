@@ -1,6 +1,6 @@
 //! `AppStateSnapshot` is the decompressed `SummaryBody.state_snapshot`.
 
-use eld_tendermint_proto::types::{AppStateRecord, AppStateSnapshot};
+use eld_tendermint_proto::types::{AppFailedProofCount, AppStateRecord, AppStateSnapshot};
 use prost::Message;
 
 #[test]
@@ -22,6 +22,10 @@ fn app_state_snapshot_round_trip() {
         active_validators: vec![],
         capacity_validators: vec![],
         active_capacity_validator: None,
+        failed_proof_counts: vec![AppFailedProofCount {
+            address: vec![0x01; 20],
+            count: 3,
+        }],
     };
     let bytes = snapshot.encode_to_vec();
     let decoded = AppStateSnapshot::decode(bytes.as_slice()).expect("decode");

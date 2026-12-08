@@ -9,12 +9,15 @@
 //! [`marshal_pub_key`](eld_tendermint_crypto::marshal_pub_key).
 
 use base64::Engine;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use eld_tendermint_crypto::{PubKey, marshal_pub_key};
+use eld_tendermint_crypto::{PubKey, marshal_pub_key, unmarshal_pub_key};
+use eld_tendermint_proto::types::BlockIdFlag;
 use eld_tendermint_types::{
-    BlockId, ConsensusParams, Header, SummaryHeader, Validator, ValidatorSet,
+    Block, BlockId, BlockParams, ChainId, Commit, CommitSig, ConsensusParams, ConsensusVersion,
+    Duration, EvidenceList, EvidenceParams, Hash, Header, PartSetHeader, SummaryHeader, Time, Tx,
+    Txs, Validator, ValidatorParams, ValidatorSet, VersionParams,
 };
 
 /// Standard base64, padding kept. An empty slice is `""`.
@@ -85,7 +88,7 @@ pub(crate) struct ValidatorInfo {
     pub voting_power: String,
 }
 
-#[derive(Serialize)]
+#[derive(Serialize, Deserialize)]
 pub(crate) struct RpcValidator {
     pub address: String,
     pub pub_key: Option<Value>,
@@ -104,13 +107,13 @@ impl RpcValidator {
     }
 }
 
-#[derive(Serialize)]
+#[derive(Serialize, Deserialize)]
 pub(crate) struct RpcBlockId {
     pub hash: String,
     pub parts: RpcPartSetHeader,
 }
 
-#[derive(Serialize)]
+#[derive(Serialize, Deserialize)]
 pub(crate) struct RpcPartSetHeader {
     pub total: u32,
     pub hash: String,
@@ -126,10 +129,20 @@ impl RpcBlockId {
             },
         }
     }
+
+    pub(crate) fn into_block_id(self) -> Result<BlockId, String> {
+        Ok(BlockId {
+            hash: parse_hash_bytes(&self.hash, "block_id.hash")?,
+            part_set_header: PartSetHeader {
+                total: self.parts.total,
+                hash: parse_hash_bytes(&self.parts.hash, "block_id.parts.hash")?,
+            },
+        })
+    }
 }
 
 /// Header fields. `height` stays a decimal string, matching the responses already served.
-#[derive(Serialize)]
+#[derive(Serialize, Deserialize)]
 pub(crate) struct RpcHeader {
     pub version: RpcConsensusVersion,
     pub chain_id: String,
@@ -147,7 +160,7 @@ pub(crate) struct RpcHeader {
     pub proposer_address: String,
 }
 
-#[derive(Serialize)]
+#[derive(Serialize, Deserialize)]
 pub(crate) struct RpcConsensusVersion {
     pub block: String,
     pub app: String,
@@ -175,10 +188,200 @@ impl RpcHeader {
             proposer_address: hex_upper(&header.proposer_address),
         }
     }
+
+    pub(crate) fn into_header(self) -> Result<Header, String> {
+        Ok(Header {
+            version: ConsensusVersion {
+                block: parse_u64(&self.version.block, "header.version.block")?,
+                app: parse_u64(&self.version.app, "header.version.app")?,
+            },
+            chain_id: ChainId::new(self.chain_id),
+            height: parse_i64(&self.height, "header.height")?,
+            time: Time::parse_rfc3339(&self.time).map_err(|err| format!("header.time: {err}"))?,
+            last_block_id: self.last_block_id.into_block_id()?,
+            last_commit_hash: parse_hash_bytes(&self.last_commit_hash, "header.last_commit_hash")?,
+            data_hash: parse_hash_bytes(&self.data_hash, "header.data_hash")?,
+            validators_hash: parse_hash_bytes(&self.validators_hash, "header.validators_hash")?,
+            next_validators_hash: parse_hash_bytes(
+                &self.next_validators_hash,
+                "header.next_validators_hash",
+            )?,
+            consensus_hash: parse_hash_bytes(&self.consensus_hash, "header.consensus_hash")?,
+            app_hash: parse_hash_bytes(&self.app_hash, "header.app_hash")?,
+            last_results_hash: parse_hash_bytes(
+                &self.last_results_hash,
+                "header.last_results_hash",
+            )?,
+            evidence_hash: parse_hash_bytes(&self.evidence_hash, "header.evidence_hash")?,
+            proposer_address: parse_hash_bytes(&self.proposer_address, "header.proposer_address")?,
+        })
+    }
+}
+
+#[derive(Deserialize)]
+pub(crate) struct RpcBlockResult {
+    pub block_id: RpcBlockId,
+    pub block: RpcBlockBody,
+}
+
+#[derive(Deserialize)]
+pub(crate) struct RpcBlockBody {
+    pub header: RpcHeader,
+    pub data: RpcBlockData,
+    #[serde(default)]
+    pub evidence: RpcBlockEvidence,
+    pub last_commit: Option<RpcCommit>,
+}
+
+#[derive(Deserialize, Default)]
+pub(crate) struct RpcBlockData {
+    #[serde(default)]
+    pub txs: Vec<String>,
+}
+
+#[derive(Deserialize, Default)]
+pub(crate) struct RpcBlockEvidence {
+    #[serde(default)]
+    pub evidence: Vec<Value>,
+}
+
+#[derive(Deserialize)]
+pub(crate) struct RpcCommitResult {
+    pub signed_header: RpcSignedHeader,
+}
+
+#[derive(Deserialize)]
+pub(crate) struct RpcSignedHeader {
+    pub commit: RpcCommit,
+}
+
+#[derive(Deserialize)]
+pub(crate) struct RpcCommit {
+    pub height: Value,
+    pub round: Value,
+    pub block_id: RpcBlockId,
+    #[serde(default)]
+    pub signatures: Vec<RpcCommitSig>,
+}
+
+#[derive(Deserialize)]
+pub(crate) struct RpcCommitSig {
+    pub block_id_flag: i32,
+    #[serde(default)]
+    pub validator_address: String,
+    #[serde(default)]
+    pub timestamp: String,
+    pub signature: Option<String>,
+}
+
+impl RpcBlockResult {
+    pub(crate) fn into_block_and_id(self) -> Result<(Block, BlockId), String> {
+        if !self.block.evidence.evidence.is_empty() {
+            return Err(
+                "block RPC evidence is present but restore only accepts empty evidence lists"
+                    .to_owned(),
+            );
+        }
+        let header = self.block.header.into_header()?;
+        let mut txs = Vec::with_capacity(self.block.data.txs.len());
+        for (index, encoded) in self.block.data.txs.iter().enumerate() {
+            let bytes = base64::engine::general_purpose::STANDARD
+                .decode(encoded)
+                .map_err(|err| format!("block.data.txs[{index}] base64: {err}"))?;
+            txs.push(Tx::new(bytes));
+        }
+        let last_commit = self
+            .block
+            .last_commit
+            .map(RpcCommit::into_commit)
+            .transpose()?;
+        let block = Block {
+            header,
+            data: Txs::new(txs),
+            evidence: EvidenceList::default(),
+            last_commit,
+        };
+        Ok((block, self.block_id.into_block_id()?))
+    }
+}
+
+impl RpcCommitResult {
+    pub(crate) fn into_commit(self) -> Result<Commit, String> {
+        self.signed_header.commit.into_commit()
+    }
+}
+
+impl RpcCommit {
+    pub(crate) fn into_commit(self) -> Result<Commit, String> {
+        Ok(Commit {
+            height: parse_json_i64(&self.height, "commit.height")?,
+            round: i32::try_from(parse_json_i64(&self.round, "commit.round")?)
+                .map_err(|_| "commit.round does not fit i32".to_owned())?,
+            block_id: self.block_id.into_block_id()?,
+            signatures: self
+                .signatures
+                .into_iter()
+                .enumerate()
+                .map(|(index, sig)| sig.into_commit_sig(index))
+                .collect::<Result<Vec<_>, _>>()?,
+        })
+    }
+}
+
+impl RpcCommitSig {
+    fn into_commit_sig(self, index: usize) -> Result<CommitSig, String> {
+        let block_id_flag = match self.block_id_flag {
+            1 => BlockIdFlag::Absent,
+            2 => BlockIdFlag::Commit,
+            3 => BlockIdFlag::Nil,
+            other => {
+                return Err(format!(
+                    "commit.signatures[{index}].block_id_flag: unknown {other}"
+                ));
+            }
+        };
+        let validator_address = if self.validator_address.is_empty() {
+            Vec::new()
+        } else {
+            parse_hash_bytes(
+                &self.validator_address,
+                &format!("commit.signatures[{index}].validator_address"),
+            )?
+        };
+        let timestamp = if self.timestamp.is_empty() {
+            Time::GO_ZERO
+        } else {
+            Time::parse_rfc3339(&self.timestamp)
+                .map_err(|err| format!("commit.signatures[{index}].timestamp: {err}"))?
+        };
+        let signature = match self.signature {
+            None => Vec::new(),
+            Some(text) if text.is_empty() => Vec::new(),
+            Some(text) => base64::engine::general_purpose::STANDARD
+                .decode(text)
+                .map_err(|err| format!("commit.signatures[{index}].signature base64: {err}"))?,
+        };
+        Ok(CommitSig {
+            block_id_flag,
+            validator_address,
+            timestamp,
+            signature,
+        })
+    }
+}
+
+fn parse_json_i64(value: &Value, field: &str) -> Result<i64, String> {
+    match value {
+        Value::Number(number) => number
+            .as_i64()
+            .ok_or_else(|| format!("{field}: number does not fit i64")),
+        Value::String(text) => parse_i64(text, field),
+        _ => Err(format!("{field}: expected string or number")),
+    }
 }
 
 /// Summary header. Heights are decimal strings. Hashes are uppercase hex.
-#[derive(Serialize)]
+#[derive(Serialize, Deserialize)]
 pub(crate) struct RpcSummaryHeader {
     pub end_height: String,
     pub summary_hash: String,
@@ -196,13 +399,13 @@ pub(crate) struct RpcSummaryHeader {
     pub consensus_params: RpcConsensusParams,
 }
 
-#[derive(Serialize)]
+#[derive(Serialize, Deserialize)]
 pub(crate) struct RpcValidatorSet {
     pub validators: Vec<RpcValidator>,
     pub proposer: Option<RpcValidator>,
 }
 
-#[derive(Serialize)]
+#[derive(Serialize, Deserialize)]
 pub(crate) struct RpcConsensusParams {
     pub block: RpcBlockParams,
     pub evidence: RpcEvidenceParams,
@@ -210,26 +413,26 @@ pub(crate) struct RpcConsensusParams {
     pub version: RpcVersionParams,
 }
 
-#[derive(Serialize)]
+#[derive(Serialize, Deserialize)]
 pub(crate) struct RpcBlockParams {
     pub max_bytes: String,
     pub max_gas: String,
     pub time_iota_ms: String,
 }
 
-#[derive(Serialize)]
+#[derive(Serialize, Deserialize)]
 pub(crate) struct RpcEvidenceParams {
     pub max_age_num_blocks: String,
     pub max_age_duration: String,
     pub max_bytes: String,
 }
 
-#[derive(Serialize)]
+#[derive(Serialize, Deserialize)]
 pub(crate) struct RpcValidatorParams {
     pub pub_key_types: Vec<String>,
 }
 
-#[derive(Serialize)]
+#[derive(Serialize, Deserialize)]
 pub(crate) struct RpcVersionParams {
     pub app_version: String,
 }
@@ -255,6 +458,34 @@ impl RpcSummaryHeader {
             consensus_params: RpcConsensusParams::from_params(&header.consensus_params),
         }
     }
+
+    /// Builds a [`SummaryHeader`] and runs [`SummaryHeader::check`].
+    pub(crate) fn into_summary_header(self) -> Result<SummaryHeader, String> {
+        let header = SummaryHeader {
+            end_height: parse_i64(&self.end_height, "end_height")?,
+            summary_hash: parse_hash(&self.summary_hash, "summary_hash")?,
+            last_block_id: self.last_block_id.into_block_id()?,
+            last_results_hash: parse_hash(&self.last_results_hash, "last_results_hash")?,
+            app_hash: parse_hash(&self.app_hash, "app_hash")?,
+            body_hash: parse_hash(&self.body_hash, "body_hash")?,
+            validators_hash: parse_hash(&self.validators_hash, "validators_hash")?,
+            next_validators_hash: parse_hash(&self.next_validators_hash, "next_validators_hash")?,
+            consensus_hash: parse_hash(&self.consensus_hash, "consensus_hash")?,
+            last_height_validators_changed: parse_i64(
+                &self.last_height_validators_changed,
+                "last_height_validators_changed",
+            )?,
+            last_height_consensus_params_changed: parse_i64(
+                &self.last_height_consensus_params_changed,
+                "last_height_consensus_params_changed",
+            )?,
+            validators: self.validators.into_set("validators")?,
+            next_validators: self.next_validators.into_set("next_validators")?,
+            consensus_params: self.consensus_params.into_params()?,
+        };
+        header.check().map_err(|err| err.to_string())?;
+        Ok(header)
+    }
 }
 
 impl RpcValidatorSet {
@@ -267,6 +498,52 @@ impl RpcValidatorSet {
                 .collect(),
             proposer: set.proposer().map(RpcValidator::from_validator),
         }
+    }
+
+    fn into_set(self, field: &str) -> Result<ValidatorSet, String> {
+        if self.validators.is_empty() {
+            return Err(format!("{field}: empty validator set"));
+        }
+        let mut validators = Vec::with_capacity(self.validators.len());
+        for validator in self.validators {
+            validators.push(validator.into_proto_validator(field)?);
+        }
+        let Some(proposer) = self.proposer else {
+            return Err(format!("{field}: missing proposer"));
+        };
+        let proposer = proposer.into_proto_validator(field)?;
+        let proto = eld_tendermint_proto::types::ValidatorSet {
+            validators,
+            proposer: Some(proposer),
+            total_voting_power: 0,
+        };
+        ValidatorSet::try_from_proto(&proto).map_err(|err| format!("{field}: {err}"))
+    }
+}
+
+impl RpcValidator {
+    fn into_proto_validator(
+        self,
+        field: &str,
+    ) -> Result<eld_tendermint_proto::types::Validator, String> {
+        let address =
+            hex::decode(&self.address).map_err(|err| format!("{field}.address: {err}"))?;
+        let pub_key = match self.pub_key {
+            Some(value) => {
+                let encoded = serde_json::to_string(&value)
+                    .map_err(|err| format!("{field}.pub_key: {err}"))?;
+                let key =
+                    unmarshal_pub_key(&encoded).map_err(|err| format!("{field}.pub_key: {err}"))?;
+                Some(eld_tendermint_crypto::pub_key_to_proto(&key))
+            }
+            None => None,
+        };
+        Ok(eld_tendermint_proto::types::Validator {
+            address,
+            pub_key,
+            voting_power: self.voting_power,
+            proposer_priority: self.proposer_priority,
+        })
     }
 }
 
@@ -291,10 +568,59 @@ impl RpcConsensusParams {
             },
         }
     }
+
+    fn into_params(self) -> Result<ConsensusParams, String> {
+        let max_age_nanos = parse_i128(&self.evidence.max_age_duration, "max_age_duration")?;
+        Ok(ConsensusParams {
+            block: BlockParams {
+                max_bytes: parse_i64(&self.block.max_bytes, "block.max_bytes")?,
+                max_gas: parse_i64(&self.block.max_gas, "block.max_gas")?,
+                time_iota_ms: parse_i64(&self.block.time_iota_ms, "block.time_iota_ms")?,
+            },
+            evidence: EvidenceParams {
+                max_age_num_blocks: parse_i64(
+                    &self.evidence.max_age_num_blocks,
+                    "evidence.max_age_num_blocks",
+                )?,
+                max_age_duration: Duration::from_nanos(max_age_nanos)
+                    .map_err(|err| format!("evidence.max_age_duration: {err}"))?,
+                max_bytes: parse_i64(&self.evidence.max_bytes, "evidence.max_bytes")?,
+            },
+            validator: ValidatorParams {
+                pub_key_types: self.validator.pub_key_types,
+            },
+            version: VersionParams {
+                app_version: parse_u64(&self.version.app_version, "version.app_version")?,
+            },
+        })
+    }
 }
 
 fn amino_pub_key(key: &PubKey) -> Option<Value> {
     serde_json::from_str(&marshal_pub_key(key)).ok()
+}
+
+fn parse_i64(text: &str, field: &str) -> Result<i64, String> {
+    text.parse()
+        .map_err(|err| format!("{field}: invalid i64 {text:?}: {err}"))
+}
+
+fn parse_i128(text: &str, field: &str) -> Result<i128, String> {
+    text.parse()
+        .map_err(|err| format!("{field}: invalid i128 {text:?}: {err}"))
+}
+
+fn parse_u64(text: &str, field: &str) -> Result<u64, String> {
+    text.parse()
+        .map_err(|err| format!("{field}: invalid u64 {text:?}: {err}"))
+}
+
+fn parse_hash(text: &str, field: &str) -> Result<Hash, String> {
+    Hash::from_bytes(&parse_hash_bytes(text, field)?).map_err(|err| format!("{field}: {err}"))
+}
+
+fn parse_hash_bytes(text: &str, field: &str) -> Result<Vec<u8>, String> {
+    hex::decode(text).map_err(|err| format!("{field}: {err}"))
 }
 
 #[cfg(test)]
@@ -305,6 +631,17 @@ mod tests {
     };
 
     use super::*;
+
+    #[test]
+    fn summary_header_rpc_round_trip_checks() {
+        let header = sample_summary_header();
+        let rpc = RpcSummaryHeader::from_summary_header(&header);
+        let again = serde_json::from_value::<RpcSummaryHeader>(to_json(&rpc))
+            .unwrap()
+            .into_summary_header()
+            .unwrap();
+        assert_eq!(again, header);
+    }
 
     #[test]
     fn status_json_uses_tendermint_0_34_strings_and_hex() {

@@ -4,11 +4,15 @@
 //! arrives, the peer says it has no block, or the peer is gone.
 
 use std::collections::{HashMap, HashSet};
+use std::time::Instant;
 
-use eld_tendermint_types::Block;
+use eld_tendermint_types::{Block, Commit};
 
 /// `maxPendingRequestsPerPeer`.
 pub(crate) const MAX_PENDING_PER_PEER: usize = 20;
+
+/// Go `BlockPool` waits this long before treating height 0 as caught up.
+const CAUGHT_UP_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
 
 pub(crate) struct Peer {
     pub base: i64,
@@ -39,6 +43,7 @@ pub(crate) struct Pool {
     refused: HashMap<i64, HashSet<String>>,
     buffered: HashMap<i64, Buffered>,
     requests_sent: u64,
+    started: Instant,
 }
 
 impl Pool {
@@ -50,7 +55,36 @@ impl Pool {
             refused: HashMap::new(),
             buffered: HashMap::new(),
             requests_sent: 0,
+            started: Instant::now(),
         }
+    }
+
+    /// Tallest peer height from status responses, or 0 when there are no peers.
+    pub(crate) fn max_peer_height(&self) -> i64 {
+        self.peers
+            .values()
+            .map(|peer| peer.height)
+            .max()
+            .unwrap_or(0)
+    }
+
+    /// Go `BlockPool.IsCaughtUp`. Needs at least one peer; local height within
+    /// one of the tallest peer.
+    pub(crate) fn is_caught_up(&self, our_height: i64) -> bool {
+        if self.peers.is_empty() {
+            return false;
+        }
+        let max_peer = self.max_peer_height();
+        let received_or_timed_out = our_height > 0 || self.started.elapsed() > CAUGHT_UP_TIMEOUT;
+        let longest = max_peer == 0 || our_height >= max_peer.saturating_sub(1);
+        received_or_timed_out && longest
+    }
+
+    /// `last_commit` on the buffered block at `height`, if present.
+    pub(crate) fn buffered_last_commit(&self, height: i64) -> Option<Commit> {
+        self.buffered
+            .get(&height)
+            .and_then(|buffered| buffered.block.last_commit.clone())
     }
 
     pub(crate) fn requests_sent(&self) -> u64 {
@@ -152,6 +186,18 @@ impl Pool {
 
     pub(crate) fn pop_next(&mut self, height: i64) -> Option<Buffered> {
         self.buffered.remove(&height)
+    }
+
+    /// Hold a block for later (peer tip left for consensus).
+    pub(crate) fn defer_block(&mut self, peer_id: &str, block: Block) {
+        let height = block.header.height;
+        self.buffered.insert(
+            height,
+            Buffered {
+                peer_id: peer_id.to_owned(),
+                block,
+            },
+        );
     }
 
     fn pending(&self, peer_id: &str) -> usize {

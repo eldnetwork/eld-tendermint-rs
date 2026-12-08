@@ -288,7 +288,7 @@ fn encode_block(block: &Block) -> Vec<u8> {
 }
 
 #[test]
-fn empty_peer_catches_up_to_height_three() {
+fn empty_peer_catches_up_within_one_of_tip() {
     let genesis = genesis_state();
     let mut seeded = Chain::new(genesis.clone());
     seeded.extend(3);
@@ -301,14 +301,107 @@ fn empty_peer_catches_up_to_height_three() {
 
     let start = Instant::now();
     while start.elapsed() < Duration::from_secs(5) {
-        if syncer.height() == 3 && syncer.app_hash() == ahead.app_hash() {
+        // Tip is left for consensus (maxPeerHeight - 1).
+        if syncer.height() == 2 && syncer.is_caught_up() {
             return;
         }
         ahead.poll(&ahead_switch);
         syncer.poll(&syncer_switch);
         thread::sleep(Duration::from_millis(2));
     }
-    panic!("height {} app {}", syncer.height(), syncer.app_hash().len());
+    panic!(
+        "height {} caught_up {} app {}",
+        syncer.height(),
+        syncer.is_caught_up(),
+        syncer.app_hash().len()
+    );
+}
+
+#[test]
+fn ready_for_consensus_uses_buffered_tip_last_commit() {
+    let genesis = genesis_state();
+    let mut seeded = Chain::new(genesis.clone());
+    seeded.extend(3);
+    let tip = seeded.blocks.load_block(3).expect("tip block");
+    let tip_commit = tip.last_commit.clone().expect("tip last_commit");
+    let behind = Chain::new(genesis);
+    let ahead = seeded.reactor();
+    let syncer = behind.reactor();
+    let ahead_switch = switch_for(&ahead);
+    let syncer_switch = switch_for(&syncer);
+    link(&ahead_switch, &syncer_switch);
+
+    let start = Instant::now();
+    let ready = loop {
+        ahead.poll(&ahead_switch);
+        syncer.poll(&syncer_switch);
+        if let Some(ready) = syncer.ready_for_consensus() {
+            break ready;
+        }
+        if start.elapsed() >= Duration::from_secs(5) {
+            panic!(
+                "not ready: height {} caught_up {}",
+                syncer.height(),
+                syncer.is_caught_up()
+            );
+        }
+        thread::sleep(Duration::from_millis(2));
+    };
+
+    assert_eq!(syncer.height(), 2);
+    assert_eq!(ready.0.last_block_height, 2);
+    assert_eq!(ready.1, tip_commit);
+    assert_eq!(
+        syncer.last_commit_for_switch(2).expect("commit"),
+        tip_commit
+    );
+}
+
+#[test]
+fn deferred_tip_survives_peer_disconnect() {
+    let genesis = genesis_state();
+    let mut seeded = Chain::new(genesis.clone());
+    seeded.extend(3);
+    let tip_commit = seeded
+        .blocks
+        .load_block(3)
+        .expect("tip")
+        .last_commit
+        .clone()
+        .expect("tip last_commit");
+    let behind = Chain::new(genesis);
+    let ahead = seeded.reactor();
+    let syncer = behind.reactor();
+    let ahead_switch = switch_for(&ahead);
+    let syncer_switch = switch_for(&syncer);
+    link(&ahead_switch, &syncer_switch);
+
+    let start = Instant::now();
+    while syncer.ready_for_consensus().is_none() {
+        ahead.poll(&ahead_switch);
+        syncer.poll(&syncer_switch);
+        assert!(
+            start.elapsed() < Duration::from_secs(5),
+            "timed out before tip buffered"
+        );
+        thread::sleep(Duration::from_millis(2));
+    }
+    assert_eq!(syncer.height(), 2);
+
+    for peer in syncer_switch.peers() {
+        syncer_switch.stop_peer(&peer.id);
+    }
+    syncer.poll(&syncer_switch);
+
+    assert_eq!(
+        syncer.height(),
+        2,
+        "must not apply deferred tip after peers drop"
+    );
+    let ready = syncer
+        .ready_for_consensus()
+        .expect("tip last_commit still available after disconnect");
+    assert_eq!(ready.1, tip_commit);
 }
 
 #[test]
@@ -348,13 +441,22 @@ fn bad_commit_stops_the_sender() {
     };
     assert_ne!(bad.last_commit.as_ref().expect("commit").block_id, previous);
     Block::try_from_proto(&bad.to_proto()).expect("bad block still decodes");
+    // Height 2 is the peer tip (status height 2), so it is deferred — bump status
+    // so apply runs and the bad commit is rejected.
+    assert!(sender.send(
+        "left",
+        eld_tendermint_blockchain::BLOCKCHAIN_CHANNEL,
+        &encode_status(3, 1)
+    ));
     thread::sleep(Duration::from_millis(30));
+    reactor.poll(&receiver);
     assert!(sender.send(
         "left",
         eld_tendermint_blockchain::BLOCKCHAIN_CHANNEL,
         &encode_block(&bad)
     ));
     thread::sleep(Duration::from_millis(30));
+    reactor.poll(&receiver);
 
     assert_eq!(reactor.height(), 1);
     assert!(receiver.peers().is_empty());

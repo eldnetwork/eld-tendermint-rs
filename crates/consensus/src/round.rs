@@ -103,6 +103,8 @@ pub struct NodeExtras {
     pub tx_index: Option<Arc<dyn IndexTxs>>,
     /// Publish `NewBlock` and `Tx` after each saved block.
     pub events: Option<Arc<dyn CommitEvents>>,
+    /// When true, skip entering round 0 so fast sync can finish first.
+    pub wait_sync: bool,
 }
 
 /// `LastCommit` fields the reactor needs to pick one vote.
@@ -220,6 +222,7 @@ impl<E: ExecApp + SummaryQuery + CapacitySummary + Clone + 'static, C: MempoolAp
                 evidence: None,
                 tx_index: None,
                 events: None,
+                wait_sync: false,
             },
         )
     }
@@ -249,6 +252,7 @@ impl<E: ExecApp + SummaryQuery + CapacitySummary + Clone + 'static, C: MempoolAp
                 evidence: Some(evidence),
                 tx_index: None,
                 events: None,
+                wait_sync: false,
             },
         )
     }
@@ -278,6 +282,7 @@ impl<E: ExecApp + SummaryQuery + CapacitySummary + Clone + 'static, C: MempoolAp
                 evidence: None,
                 tx_index: None,
                 events: None,
+                wait_sync: false,
             },
         )
     }
@@ -311,6 +316,7 @@ impl<E: ExecApp + SummaryQuery + CapacitySummary + Clone + 'static, C: MempoolAp
                 evidence: None,
                 tx_index: None,
                 events: None,
+                wait_sync: false,
             },
         )
     }
@@ -358,6 +364,7 @@ impl<E: ExecApp + SummaryQuery + CapacitySummary + Clone + 'static, C: MempoolAp
                 evidence: Some(evidence),
                 tx_index: None,
                 events: None,
+                wait_sync: false,
             },
         )
     }
@@ -388,6 +395,7 @@ impl<E: ExecApp + SummaryQuery + CapacitySummary + Clone + 'static, C: MempoolAp
                 evidence: None,
                 tx_index: None,
                 events: None,
+                wait_sync: false,
             },
         )
     }
@@ -417,26 +425,31 @@ impl<E: ExecApp, C: MempoolApp, D: Db> Node<E, C, D> {
             Arc::clone(&block_store),
             extras.tx_index.clone(),
         )));
+        let wait_sync = extras.wait_sync;
         let height = chain_state.last_block_height + 1;
         let validators = chain_state.validators.copy();
         let votes = HeightVoteSet::new(chain_state.chain_id.as_str(), height, validators.copy());
         let mempool = Arc::new(Mutex::new(mempool));
-        let wal = match extras.wal_path {
-            Some(path) => match Wal::open(&path) {
-                Ok(wal) => Some(wal),
-                Err(err) => {
-                    let file = path.display().to_string();
-                    let err_text = err.to_string();
-                    log_line(
-                        Level::Error,
-                        "consensus",
-                        "failed to open WAL",
-                        &[("file", file.as_str()), ("err", err_text.as_str())],
-                    );
-                    return Err(err);
-                }
-            },
-            None => None,
+        let wal = if wait_sync {
+            None
+        } else {
+            match extras.wal_path {
+                Some(path) => match Wal::open(&path) {
+                    Ok(wal) => Some(wal),
+                    Err(err) => {
+                        let file = path.display().to_string();
+                        let err_text = err.to_string();
+                        log_line(
+                            Level::Error,
+                            "consensus",
+                            "failed to open WAL",
+                            &[("file", file.as_str()), ("err", err_text.as_str())],
+                        );
+                        return Err(err);
+                    }
+                },
+                None => None,
+            }
         };
         let mut node = Self {
             config,
@@ -475,6 +488,9 @@ impl<E: ExecApp, C: MempoolApp, D: Db> Node<E, C, D> {
             outbound_valid_block: None,
             round_start: Time::now(),
         };
+        if wait_sync {
+            return Ok(node);
+        }
         if node.wal.is_some() {
             if let Err(err) = node.catchup() {
                 let err_text = err.to_string();
@@ -492,6 +508,56 @@ impl<E: ExecApp, C: MempoolApp, D: Db> Node<E, C, D> {
             node.enter_new_round(height, 0);
         }
         Ok(node)
+    }
+
+    /// Go `updateToState` + `reconstructLastCommit` after fast sync.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when `last_commit` cannot be built from `seen_commit`.
+    pub(crate) fn switch_to_state(
+        &mut self,
+        state: ChainState,
+        seen_commit: &Commit,
+    ) -> Result<(), Error> {
+        let last_commit = if state.last_block_height > 0 {
+            Some(
+                eld_tendermint_types::VoteSet::from_commit(
+                    state.chain_id.as_str(),
+                    seen_commit,
+                    state.last_validators.copy(),
+                )
+                .map_err(Error::from)?,
+            )
+        } else {
+            None
+        };
+        self.chain_state = state;
+        self.validators = self.chain_state.validators.copy();
+        self.height = self.chain_state.last_block_height + 1;
+        self.round = 0;
+        self.step = Step::NewHeight;
+        self.proposal = None;
+        self.proposal_block = None;
+        self.proposal_parts = None;
+        self.locked_block = None;
+        self.locked_parts = None;
+        self.valid_block = None;
+        self.valid_parts = None;
+        self.valid_round = -1;
+        self.timeout = None;
+        self.commit_round = None;
+        self.pending_parts.clear();
+        self.outbox.clear();
+        self.last_commit = last_commit;
+        self.votes = HeightVoteSet::new(
+            self.chain_state.chain_id.as_str(),
+            self.height,
+            self.validators.copy(),
+        );
+        let height = self.height;
+        self.enter_new_round(height, 0);
+        Ok(())
     }
 
     /// Signature bytes `FilePV` stored for the last height, round, and step.
@@ -1897,8 +1963,8 @@ impl<E: ExecApp, C: MempoolApp, D: Db> Node<E, C, D> {
     ///
     /// Continues only when `frontier` is greater than `end_height` on the saved
     /// summary header. No header counts as height 0. The manager asks the app
-    /// and stores the summary. `last_block_id` is block 1, copied from the
-    /// stored summary or from block 1 in the block store.
+    /// and stores the summary. `last_block_id` is the committed block at
+    /// `frontier` (`chain_state.last_block_id` after finalize).
     fn update_summary(&mut self) {
         let saved = self.block_store.load_summary_header();
         let saved_frontier = saved.as_ref().map(|header| header.end_height).unwrap_or(0);
@@ -1910,21 +1976,7 @@ impl<E: ExecApp, C: MempoolApp, D: Db> Node<E, C, D> {
         if self.replaying {
             return;
         }
-        let block_id = match saved {
-            Some(header) => header.last_block_id,
-            None => {
-                let Some(meta) = self.block_store.load_block_meta(1) else {
-                    log_line(
-                        Level::Error,
-                        "consensus",
-                        "block 1 is not in the block store",
-                        &[],
-                    );
-                    return;
-                };
-                meta.block_id
-            }
-        };
+        let block_id = self.chain_state.last_block_id.clone();
         self.summary_manager
             .lock()
             .unwrap_or_else(|err| err.into_inner())

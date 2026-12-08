@@ -51,6 +51,8 @@ message AppStateSnapshot {
   repeated AppValidator active_validators = 11;
   repeated AppCapacityValidator capacity_validators = 12;
   optional AppActiveCapacityValidator active_capacity_validator = 13;
+  // Failed VerifiedProof counts per capacity provider (hashed into app_hash).
+  repeated AppFailedProofCount failed_proof_counts = 14;
 }
 
 message AppStateRecord {
@@ -83,6 +85,13 @@ message AppCapacityValidator {
   optional uint64 last_merkle_root_update = 9;
   uint64 registered_block = 10;
   uint64 registration_duration = 11;
+  // Tendermint peer id of the node that holds this provider's capacity (20 bytes).
+  bytes node_id = 12;
+}
+
+message AppFailedProofCount {
+  bytes address = 1;
+  uint32 count = 2;
 }
 
 message AppActiveCapacityValidator {
