@@ -101,16 +101,19 @@ impl<A: App + Send> Reactor<A> {
     }
 
     /// Send pooled txs that each peer has not already sent us.
-    pub fn poll(&self, switch: &Switch) {
+    ///
+    /// Returns `true` when at least one tx was sent on this poll.
+    pub fn poll(&self, switch: &Switch) -> bool {
         let mut inner = lock(&self.inner);
         if !lock(&inner.mempool).broadcasts() {
-            return;
+            return false;
         }
         let peer_ids: Vec<String> = switch.peers().into_iter().map(|peer| peer.id).collect();
         for peer_id in &peer_ids {
             inner.sender_id(peer_id);
         }
         let pooled = lock(&inner.mempool).pooled();
+        let mut sent = false;
         for peer_id in peer_ids {
             let sender_id = inner.ids[&peer_id];
             for (tx, senders) in &pooled {
@@ -126,6 +129,7 @@ impl<A: App + Send> Reactor<A> {
                 }
                 let bytes = encode_tx(tx);
                 if switch.send(&peer_id, MEMPOOL_CHANNEL, &bytes) {
+                    sent = true;
                     inner
                         .sent
                         .entry(peer_id.clone())
@@ -136,6 +140,7 @@ impl<A: App + Send> Reactor<A> {
                 }
             }
         }
+        sent
     }
 
     /// Decode one reactor message and `CheckTx` each tx.

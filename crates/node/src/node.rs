@@ -585,39 +585,60 @@ struct PollReactors {
     restore_home: Option<std::path::PathBuf>,
 }
 
+/// Sleep after a poll that did useful work.
+const POLL_BUSY_SLEEP: Duration = Duration::from_millis(10);
+/// First idle sleep; grows with consecutive idle polls.
+const POLL_IDLE_BASE_SLEEP: Duration = Duration::from_millis(10);
+/// Cap on idle backoff so consensus timeouts are not overslept by much.
+const POLL_IDLE_MAX_SLEEP: Duration = Duration::from_millis(200);
+
 fn spawn_poll(
     running: Arc<AtomicBool>,
     switch: Arc<Switch>,
     mut reactors: PollReactors,
 ) -> JoinHandle<()> {
     thread::spawn(move || {
+        let mut idle_count = 0u32;
         while running.load(Ordering::SeqCst) {
+            let mut any_work = false;
             if reactors.consensus.wait_sync() {
                 if let Some(blockchain) = &reactors.blockchain {
-                    blockchain.poll(&switch);
-                    try_switch_to_consensus(&mut reactors);
+                    any_work |= blockchain.poll(&switch);
+                    if try_switch_to_consensus(&mut reactors) {
+                        any_work = true;
+                    }
                 }
             } else {
-                reactors.consensus.poll(&switch);
+                any_work |= reactors.consensus.poll(&switch);
                 if let Some(blockchain) = &reactors.blockchain {
-                    blockchain.poll(&switch);
+                    any_work |= blockchain.poll(&switch);
                 }
             }
-            reactors.mempool.poll(&switch);
-            reactors.pex.poll(&switch);
-            reactors.evidence.poll(&switch);
-            reactors.content.poll(&switch);
-            thread::sleep(Duration::from_millis(5));
+            any_work |= reactors.mempool.poll(&switch);
+            any_work |= reactors.pex.poll(&switch);
+            any_work |= reactors.evidence.poll(&switch);
+            any_work |= reactors.content.poll(&switch);
+
+            if any_work {
+                idle_count = 0;
+                thread::sleep(POLL_BUSY_SLEEP);
+            } else {
+                idle_count = idle_count.saturating_add(1);
+                let extra_ms = u64::from(idle_count.saturating_mul(5));
+                let sleep = (POLL_IDLE_BASE_SLEEP + Duration::from_millis(extra_ms))
+                    .min(POLL_IDLE_MAX_SLEEP);
+                thread::sleep(sleep);
+            }
         }
     })
 }
 
-fn try_switch_to_consensus(reactors: &mut PollReactors) {
+fn try_switch_to_consensus(reactors: &mut PollReactors) -> bool {
     let Some(blockchain) = &reactors.blockchain else {
-        return;
+        return false;
     };
     let Some((state, seen_commit)) = blockchain.ready_for_consensus() else {
-        return;
+        return false;
     };
     if let Err(err) = reactors.consensus.switch_to_consensus(state, &seen_commit) {
         let err_text = err.to_string();
@@ -627,7 +648,7 @@ fn try_switch_to_consensus(reactors: &mut PollReactors) {
             "SwitchToConsensus failed",
             &[("err", err_text.as_str())],
         );
-        return;
+        return false;
     }
     log_line(
         Level::Info,
@@ -646,6 +667,7 @@ fn try_switch_to_consensus(reactors: &mut PollReactors) {
             );
         }
     }
+    true
 }
 
 fn open_tx_index(config: &Config) -> Result<Option<Arc<TxIndex<RocksDb>>>, Error> {

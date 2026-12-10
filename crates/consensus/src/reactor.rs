@@ -290,17 +290,22 @@ where
     }
 
     /// Drain local outboxes, gossip anything peers are missing, and fire due timeouts.
-    pub fn poll(&self, switch: &Switch) {
+    ///
+    /// Returns `true` when this poll fired a timeout, drained messages, announced,
+    /// gossiped, synced a new peer, or a scheduled timeout is due soon (so the node
+    /// poll loop should not back off past it).
+    pub fn poll(&self, switch: &Switch) -> bool {
         let mut inner = lock(&self.inner);
         if inner.wait_sync {
-            inner.sync_peers_waiting(switch);
-            return;
+            return inner.sync_peers_waiting(switch);
         }
-        inner.fire_due_timeouts();
-        inner.drain_outboxes();
-        inner.sync_peers(switch);
-        inner.announce(switch);
-        inner.gossip(switch);
+        let fired = inner.fire_due_timeouts();
+        let drained = inner.drain_outboxes();
+        let synced = inner.sync_peers(switch);
+        let announced = inner.announce(switch);
+        let gossiped = inner.gossip(switch);
+        let due_soon = inner.timeout_due_within(Duration::from_millis(250));
+        fired || drained || synced || announced || gossiped || due_soon
     }
 
     /// Send rounds, proposals, and catchup without firing timeouts.
@@ -418,8 +423,9 @@ where
 }
 
 impl<E: ExecApp, C: MempoolApp, D: Db> Inner<E, C, D> {
-    fn fire_due_timeouts(&mut self) {
+    fn fire_due_timeouts(&mut self) -> bool {
         let now = Instant::now();
+        let mut fired = false;
         for index in 0..self.nodes.len() {
             let Some(timeout) = self.nodes[index].timeout.clone() else {
                 self.timeouts[index] = None;
@@ -434,6 +440,7 @@ impl<E: ExecApp, C: MempoolApp, D: Db> Inner<E, C, D> {
                         self.timeouts[index] = None;
                         self.nodes[index].timeout = None;
                         self.nodes[index].on_timeout(&timeout);
+                        fired = true;
                     }
                 }
                 _ => {
@@ -441,17 +448,43 @@ impl<E: ExecApp, C: MempoolApp, D: Db> Inner<E, C, D> {
                 }
             }
         }
+        fired
     }
 
-    fn drain_outboxes(&mut self) {
+    /// True when a watched timeout will fire within `within` (keeps the poll loop from
+    /// backing off across a due consensus timeout).
+    fn timeout_due_within(&self, within: Duration) -> bool {
+        for index in 0..self.nodes.len() {
+            let Some(timeout) = &self.nodes[index].timeout else {
+                continue;
+            };
+            let key = timeout_key(timeout);
+            let Some(watch) = &self.timeouts[index] else {
+                continue;
+            };
+            if watch.key != key {
+                continue;
+            }
+            let delay = Duration::from_nanos(u64::try_from(timeout.delay_nanos).unwrap_or(0));
+            let remaining = delay.saturating_sub(watch.started.elapsed());
+            if remaining <= within {
+                return true;
+            }
+        }
+        false
+    }
+
+    fn drain_outboxes(&mut self) -> bool {
+        let mut drained = false;
         for _ in 0..10_000 {
             let mut batch = Vec::new();
             for node in &mut self.nodes {
                 batch.append(&mut node.take_outbox());
             }
             if batch.is_empty() {
-                return;
+                return drained;
             }
+            drained = true;
             for msg in batch {
                 for node in &mut self.nodes {
                     node.deliver(msg.clone());
@@ -459,6 +492,7 @@ impl<E: ExecApp, C: MempoolApp, D: Db> Inner<E, C, D> {
                 self.remember(msg);
             }
         }
+        drained
     }
 
     fn remember(&mut self, msg: Msg) {
@@ -481,53 +515,64 @@ impl<E: ExecApp, C: MempoolApp, D: Db> Inner<E, C, D> {
         }
     }
 
-    fn sync_peers(&mut self, switch: &Switch) {
+    fn sync_peers(&mut self, switch: &Switch) -> bool {
+        let mut synced = false;
         for info in switch.peers() {
             if self.peers.contains_key(&info.id) {
                 continue;
             }
+            synced = true;
             self.peers.insert(info.id.clone(), PeerState::new());
             for node in &self.nodes {
                 let _ = switch.try_send(&info.id, STATE_CHANNEL, &round_step_message(node));
             }
         }
+        synced
     }
 
     /// Track peers while waiting for fast sync. Do not announce a round step yet.
-    fn sync_peers_waiting(&mut self, switch: &Switch) {
+    fn sync_peers_waiting(&mut self, switch: &Switch) -> bool {
+        let mut synced = false;
         for info in switch.peers() {
-            self.peers
-                .entry(info.id.clone())
-                .or_insert_with(PeerState::new);
+            if self.peers.contains_key(&info.id) {
+                continue;
+            }
+            synced = true;
+            self.peers.insert(info.id.clone(), PeerState::new());
         }
+        synced
     }
 
-    fn announce(&mut self, switch: &Switch) {
+    fn announce(&mut self, switch: &Switch) -> bool {
+        let mut announced = false;
         for (index, node) in self.nodes.iter().enumerate() {
             let state = (node.height(), node.round(), node.step().as_wal());
             if self.announced[index] == Some(state) {
                 continue;
             }
             self.announced[index] = Some(state);
+            announced = true;
             for info in switch.peers() {
                 let _ = switch.try_send(&info.id, STATE_CHANNEL, &round_step_message(node));
             }
         }
+        announced
     }
 
-    fn gossip(&mut self, switch: &Switch) {
-        self.flush_has_votes(switch);
-        self.broadcast_valid_blocks(switch);
+    fn gossip(&mut self, switch: &Switch) -> bool {
+        let mut sent = self.flush_has_votes(switch);
+        sent |= self.broadcast_valid_blocks(switch);
         let peer_ids: Vec<String> = self.peers.keys().cloned().collect();
         for peer_id in peer_ids {
             // Catchup goes out before the live round so a full data queue cannot
             // drop the block the peer is missing.
-            self.send_catchup(switch, &peer_id);
-            self.send_proposals(switch, &peer_id);
-            self.send_parts(switch, &peer_id);
-            self.send_votes(switch, &peer_id);
-            self.send_maj23(switch, &peer_id);
+            sent |= self.send_catchup(switch, &peer_id);
+            sent |= self.send_proposals(switch, &peer_id);
+            sent |= self.send_parts(switch, &peer_id);
+            sent |= self.send_votes(switch, &peer_id);
+            sent |= self.send_maj23(switch, &peer_id);
         }
+        sent
     }
 
     /// One missing part of a block the peer is still behind on.
@@ -535,16 +580,16 @@ impl<E: ExecApp, C: MempoolApp, D: Db> Inner<E, C, D> {
     /// The block store's base is above 0, the peer height is above 0 and below our
     /// consensus height, and that height is still at or above the store base.
     /// Commit votes are sent from [`Self::send_votes`].
-    fn send_catchup(&mut self, switch: &Switch, peer_id: &str) {
+    fn send_catchup(&mut self, switch: &Switch, peer_id: &str) -> bool {
         let (peer_height, peer_round, our_height) = {
             let Some(peer) = self.peers.get(peer_id) else {
-                return;
+                return false;
             };
             let our_height = self.nodes.iter().map(Node::height).max().unwrap_or(0);
             (peer.height, peer.round, our_height)
         };
         if peer_height <= 0 || peer_height >= our_height {
-            return;
+            return false;
         }
         let Some(source) = self.nodes.iter().position(|node| {
             let base = node.store_base();
@@ -553,16 +598,16 @@ impl<E: ExecApp, C: MempoolApp, D: Db> Inner<E, C, D> {
                 && node.store_height() >= peer_height
                 && node.block_part_count(peer_height).is_some()
         }) else {
-            return;
+            return false;
         };
         let Some(total) = self.nodes[source].block_part_count(peer_height) else {
-            return;
+            return false;
         };
         if total == 0 {
-            return;
+            return false;
         }
         let Some(block_header) = self.nodes[source].block_part_set_header(peer_height) else {
-            return;
+            return false;
         };
         // `ProposalBlockParts == nil`: `InitProposalBlockParts`, then the next pass
         // sends one part. A different header is `gossipDataForCatchup`'s mismatch sleep.
@@ -575,29 +620,32 @@ impl<E: ExecApp, C: MempoolApp, D: Db> Inner<E, C, D> {
                 peer.proposal_part_set_header = Some(block_header);
                 ensure_parts(peer, total);
             }
-            return;
+            return true;
         }
         let matches = self
             .peers
             .get(peer_id)
             .is_some_and(|peer| peer.proposal_part_set_header.as_ref() == Some(&block_header));
         if !matches {
-            return;
+            return false;
         }
         let Some(peer_bits) = self.peers.get(peer_id).and_then(|peer| peer.parts.clone()) else {
-            return;
+            return false;
         };
         let Some(index) = peer_bits.not().pick_random() else {
-            return;
+            return false;
         };
         let Some(index) = u32::try_from(index).ok() else {
-            return;
+            return false;
         };
         let Some(part) = self.nodes[source].block_part(peer_height, index) else {
-            return;
+            return false;
         };
         if send_block_part(switch, peer_id, peer_height, peer_round, &part) {
             self.set_has_proposal_block_part(peer_id, peer_height, peer_round, index);
+            true
+        } else {
+            false
         }
     }
 
@@ -614,9 +662,9 @@ impl<E: ExecApp, C: MempoolApp, D: Db> Inner<E, C, D> {
         }
     }
 
-    fn send_proposals(&mut self, switch: &Switch, peer_id: &str) {
+    fn send_proposals(&mut self, switch: &Switch, peer_id: &str) -> bool {
         let Some(peer) = self.peers.get(peer_id) else {
-            return;
+            return false;
         };
         let pending: Vec<Proposal> = self
             .proposals
@@ -626,6 +674,7 @@ impl<E: ExecApp, C: MempoolApp, D: Db> Inner<E, C, D> {
             })
             .cloned()
             .collect();
+        let mut sent = false;
         for proposal in pending {
             let bytes = Message {
                 sum: Some(message::Sum::Proposal(ProtoProposal {
@@ -634,6 +683,7 @@ impl<E: ExecApp, C: MempoolApp, D: Db> Inner<E, C, D> {
             }
             .encode_to_vec();
             if switch.try_send(peer_id, DATA_CHANNEL, &bytes) {
+                sent = true;
                 if let Some(peer) = self.peers.get_mut(peer_id) {
                     peer.note_proposal(&proposal);
                 }
@@ -661,16 +711,17 @@ impl<E: ExecApp, C: MempoolApp, D: Db> Inner<E, C, D> {
                 );
             }
         }
+        sent
     }
 
     /// One proposal part whose part-set header matches the peer's.
     ///
     /// Go matches parts on the header hash, so the peer's round can differ.
     /// The message still carries this node's height and round.
-    fn send_parts(&mut self, switch: &Switch, peer_id: &str) {
+    fn send_parts(&mut self, switch: &Switch, peer_id: &str) -> bool {
         let (peer_height, peer_round, header, peer_bits) = {
             let Some(peer) = self.peers.get(peer_id) else {
-                return;
+                return false;
             };
             let Some(header) = peer.proposal_part_set_header.clone() else {
                 log_send_parts(
@@ -679,7 +730,7 @@ impl<E: ExecApp, C: MempoolApp, D: Db> Inner<E, C, D> {
                     peer.round,
                     "send parts: no proposal part set header",
                 );
-                return;
+                return false;
             };
             (peer.height, peer.round, header, peer.parts.clone())
         };
@@ -711,25 +762,28 @@ impl<E: ExecApp, C: MempoolApp, D: Db> Inner<E, C, D> {
                 "send parts: no missing part"
             };
             log_send_parts(peer_id, peer_height, peer_round, message);
-            return;
+            return false;
         };
         if send_block_part(switch, peer_id, height, round, &part) {
             self.mark_part(peer_id, part.index);
+            true
+        } else {
+            false
         }
     }
 
     /// One vote, the first success in `gossipVotesRoutine` / `gossipVotesForHeight` order.
-    fn send_votes(&mut self, switch: &Switch, peer_id: &str) {
+    fn send_votes(&mut self, switch: &Switch, peer_id: &str) -> bool {
         let (peer_height, peer_round, peer_step, pol_round) = {
             let Some(peer) = self.peers.get(peer_id) else {
-                return;
+                return false;
             };
             (peer.height, peer.round, peer.step, peer.proposal_pol_round)
         };
         let (our_height, our_round) = self.consensus_hrs();
         if peer_height == our_height {
             if peer_step == Step::NewHeight.as_wal() && self.send_last_commit(switch, peer_id) {
-                return;
+                return true;
             }
             if peer_step <= Step::Propose.as_wal()
                 && peer_round != -1
@@ -737,43 +791,44 @@ impl<E: ExecApp, C: MempoolApp, D: Db> Inner<E, C, D> {
                 && pol_round != -1
                 && self.send_round_votes(switch, peer_id, pol_round, SignedMsgType::Prevote)
             {
-                return;
+                return true;
             }
             if peer_step <= Step::PrevoteWait.as_wal()
                 && peer_round != -1
                 && peer_round <= our_round
                 && self.send_round_votes(switch, peer_id, peer_round, SignedMsgType::Prevote)
             {
-                return;
+                return true;
             }
             if peer_step <= Step::PrecommitWait.as_wal()
                 && peer_round != -1
                 && peer_round <= our_round
                 && self.send_round_votes(switch, peer_id, peer_round, SignedMsgType::Precommit)
             {
-                return;
+                return true;
             }
             if peer_round != -1
                 && peer_round <= our_round
                 && self.send_round_votes(switch, peer_id, peer_round, SignedMsgType::Prevote)
             {
-                return;
+                return true;
             }
             if pol_round != -1
                 && self.send_round_votes(switch, peer_id, pol_round, SignedMsgType::Prevote)
             {
-                return;
+                return true;
             }
         }
         if peer_height != 0
             && our_height == peer_height + 1
             && self.send_last_commit(switch, peer_id)
         {
-            return;
+            return true;
         }
         if peer_height != 0 && our_height >= peer_height + 2 {
-            let _ = self.send_block_commit(switch, peer_id, peer_height);
+            return self.send_block_commit(switch, peer_id, peer_height);
         }
+        false
     }
 
     fn mark_part(&mut self, peer_id: &str, index: u32) {
@@ -793,23 +848,32 @@ impl<E: ExecApp, C: MempoolApp, D: Db> Inner<E, C, D> {
     }
 
     /// `broadcastNewValidBlockMessage`. Kept until every current peer accepts it.
-    fn broadcast_valid_blocks(&mut self, switch: &Switch) {
+    fn broadcast_valid_blocks(&mut self, switch: &Switch) -> bool {
         let peers: Vec<String> = switch.peers().into_iter().map(|info| info.id).collect();
         if peers.is_empty() {
-            return;
+            return false;
         }
+        let mut sent = false;
         for node in &mut self.nodes {
             let Some(msg) = node.outbound_valid_block().cloned() else {
                 continue;
             };
             let bytes = valid_block_message(&msg);
-            if peers
-                .iter()
-                .all(|id| switch.try_send(id, STATE_CHANNEL, &bytes))
-            {
+            let mut any = false;
+            let mut all = true;
+            for id in &peers {
+                if switch.try_send(id, STATE_CHANNEL, &bytes) {
+                    any = true;
+                } else {
+                    all = false;
+                }
+            }
+            sent |= any;
+            if all {
                 node.clear_outbound_valid_block();
             }
         }
+        sent
     }
 
     fn handle(&mut self, switch: &Switch, peer_id: &str, ch_id: u8, bytes: &[u8]) -> bool {
@@ -1068,10 +1132,10 @@ impl<E: ExecApp, C: MempoolApp, D: Db> Inner<E, C, D> {
         true
     }
 
-    fn send_maj23(&mut self, switch: &Switch, peer_id: &str) {
+    fn send_maj23(&mut self, switch: &Switch, peer_id: &str) -> bool {
         let (peer_height, peer_round, pol_round, catchup_round) = {
             let Some(peer) = self.peers.get(peer_id) else {
-                return;
+                return false;
             };
             (
                 peer.height,
@@ -1080,17 +1144,18 @@ impl<E: ExecApp, C: MempoolApp, D: Db> Inner<E, C, D> {
                 peer.catchup_commit_round,
             )
         };
+        let mut sent = false;
         let (our_height, _) = self.consensus_hrs();
         if peer_height == our_height {
             if let Some(block_id) = self.maj23(peer_round, SignedMsgType::Prevote) {
-                let _ = switch.try_send(
+                sent |= switch.try_send(
                     peer_id,
                     STATE_CHANNEL,
                     &maj23_message(peer_height, peer_round, SignedMsgType::Prevote, &block_id),
                 );
             }
             if let Some(block_id) = self.maj23(peer_round, SignedMsgType::Precommit) {
-                let _ = switch.try_send(
+                sent |= switch.try_send(
                     peer_id,
                     STATE_CHANNEL,
                     &maj23_message(peer_height, peer_round, SignedMsgType::Precommit, &block_id),
@@ -1098,7 +1163,7 @@ impl<E: ExecApp, C: MempoolApp, D: Db> Inner<E, C, D> {
             }
             if pol_round >= 0 {
                 if let Some(block_id) = self.maj23(pol_round, SignedMsgType::Prevote) {
-                    let _ = switch.try_send(
+                    sent |= switch.try_send(
                         peer_id,
                         STATE_CHANNEL,
                         &maj23_message(peer_height, pol_round, SignedMsgType::Prevote, &block_id),
@@ -1108,13 +1173,14 @@ impl<E: ExecApp, C: MempoolApp, D: Db> Inner<E, C, D> {
         }
         if catchup_round != -1 && peer_height > 0 {
             if let Some((round, block_id)) = self.block_commit_id(peer_height) {
-                let _ = switch.try_send(
+                sent |= switch.try_send(
                     peer_id,
                     STATE_CHANNEL,
                     &maj23_message(peer_height, round, SignedMsgType::Precommit, &block_id),
                 );
             }
         }
+        sent
     }
 
     fn consensus_hrs(&self) -> (i64, i32) {
@@ -1383,16 +1449,20 @@ impl<E: ExecApp, C: MempoolApp, D: Db> Inner<E, C, D> {
         sent
     }
 
-    fn flush_has_votes(&mut self, switch: &Switch) {
+    fn flush_has_votes(&mut self, switch: &Switch) -> bool {
         if switch.peers().is_empty() {
-            return;
+            return false;
         }
         let votes = std::mem::take(&mut self.pending_has_votes);
+        let mut sent = false;
         for vote in votes {
-            if !self.broadcast_has_vote(switch, &vote) {
+            if self.broadcast_has_vote(switch, &vote) {
+                sent = true;
+            } else {
                 self.pending_has_votes.push(vote);
             }
         }
+        sent
     }
 }
 

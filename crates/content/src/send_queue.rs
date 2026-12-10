@@ -103,13 +103,14 @@ impl ContentSendQueue {
     ///
     /// A full channel queue leaves the message here for the next poll. A peer that
     /// has gone is dropped from the queue. A message that leaves this node is logged.
-    pub(crate) fn poll(&self, switch: &Switch) {
+    pub(crate) fn poll(&self, switch: &Switch) -> bool {
         let live: HashSet<String> = switch.peers().into_iter().map(|peer| peer.id).collect();
         let pending = {
             let mut inner = lock(&self.inner);
             std::mem::take(&mut *inner)
         };
         let mut again = VecDeque::new();
+        let mut sent_any = false;
         for queued in pending {
             if !live.contains(&queued.peer_id) {
                 continue;
@@ -118,6 +119,7 @@ impl ContentSendQueue {
                 again.push_back(queued);
                 continue;
             }
+            sent_any = true;
             if let Some(sent) = &queued.sent {
                 log_line(
                     Level::Info,
@@ -130,12 +132,12 @@ impl ContentSendQueue {
                 );
             }
         }
-        if again.is_empty() {
-            return;
+        if !again.is_empty() {
+            let mut inner = lock(&self.inner);
+            again.append(&mut inner);
+            *inner = again;
         }
-        let mut inner = lock(&self.inner);
-        again.append(&mut inner);
-        *inner = again;
+        sent_any
     }
 
     fn enqueue(&self, peer_id: &str, bytes: Vec<u8>, sent: Option<Sent>) -> bool {

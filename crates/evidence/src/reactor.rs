@@ -74,7 +74,9 @@ impl<D: Db> Reactor<D> {
     }
 
     /// Send pending evidence each peer has not already sent us.
-    pub fn poll(&self, switch: &Switch) {
+    ///
+    /// Returns `true` when at least one evidence message was sent on this poll.
+    pub fn poll(&self, switch: &Switch) -> bool {
         let mut inner = lock(&self.inner);
         let live: HashSet<String> = switch.peers().into_iter().map(|peer| peer.id).collect();
         inner.known.retain(|id, _| live.contains(id));
@@ -92,8 +94,11 @@ impl<D: Db> Reactor<D> {
             }
         }
         drop(inner);
+        let mut sent = false;
         for (peer_id, bytes) in outbound {
-            if !switch.send(&peer_id, EVIDENCE_CHANNEL, &bytes) {
+            if switch.send(&peer_id, EVIDENCE_CHANNEL, &bytes) {
+                sent = true;
+            } else {
                 let hash = hash_of_message(&bytes);
                 if let Some(hash) = hash {
                     lock(&self.inner)
@@ -104,6 +109,7 @@ impl<D: Db> Reactor<D> {
                 }
             }
         }
+        sent
     }
 
     /// Decode one `EvidenceList` and add each item that verifies.

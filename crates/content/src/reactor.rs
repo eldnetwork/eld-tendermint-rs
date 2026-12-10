@@ -72,8 +72,10 @@ impl<A: App> Reactor<A> {
     }
 
     /// Send queued messages to peers that are still connected.
-    pub fn poll(&self, switch: &Switch) {
-        self.shared.send_queue.poll(switch);
+    ///
+    /// Returns `true` when at least one queued message was sent on this poll.
+    pub fn poll(&self, switch: &Switch) -> bool {
+        self.shared.send_queue.poll(switch)
     }
 
     /// Decode one message and call [`App`](crate::App).

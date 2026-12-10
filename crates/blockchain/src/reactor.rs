@@ -165,7 +165,10 @@ impl<A: App, D: Db> Reactor<A, D> {
     }
 
     /// Send status and block requests for the peers on `switch`.
-    pub fn poll(&self, switch: &Switch) {
+    ///
+    /// Returns `true` when this poll greeted a peer, requested a block, applied a
+    /// ready block, or stopped a peer.
+    pub fn poll(&self, switch: &Switch) -> bool {
         let mut inner = lock(&self.inner);
         let live: HashSet<String> = switch.peers().into_iter().map(|peer| peer.id).collect();
         inner.pool.forget_absent(&live);
@@ -182,6 +185,7 @@ impl<A: App, D: Db> Reactor<A, D> {
         let ready = inner.apply_ready();
         drop(inner);
 
+        let mut did_work = !greet.is_empty() || !requests.is_empty() || !ready.is_empty();
         for peer_id in greet {
             let _ = switch.send(&peer_id, BLOCKCHAIN_CHANNEL, &encode(status_request()));
         }
@@ -193,6 +197,10 @@ impl<A: App, D: Db> Reactor<A, D> {
         for peer_id in ready {
             switch.stop_peer(&peer_id);
         }
+        // Keep the poll loop awake while any peer is still ahead of us.
+        let inner = lock(&self.inner);
+        did_work |= inner.pool.max_peer_height() > inner.blocks.height();
+        did_work
     }
 
     /// Decode one reactor message.

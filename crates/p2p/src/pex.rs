@@ -70,7 +70,9 @@ impl Reactor {
     }
 
     /// Dial book addresses that are not already connected.
-    pub fn poll(&self, switch: &Switch) {
+    ///
+    /// Returns `true` when at least one dial was attempted on this poll.
+    pub fn poll(&self, switch: &Switch) -> bool {
         let connected = connected_ids(switch);
         let (addrs, key) = {
             let inner = lock(&self.inner);
@@ -82,9 +84,12 @@ impl Reactor {
                 .collect::<Vec<_>>();
             (addrs, inner.node_key.clone())
         };
+        let mut dialed = false;
         for addr in addrs {
+            dialed = true;
             let _ = switch.dial_address(&key, &addr);
         }
+        dialed
     }
 
     /// Decode one PEX message.
