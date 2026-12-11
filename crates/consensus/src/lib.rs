@@ -24,7 +24,10 @@ pub use reactor::{
     DATA_CHANNEL, Reactor, STATE_CHANNEL, VOTE_CHANNEL, VOTE_SET_BITS_CHANNEL, channel_descriptors,
 };
 pub use round::{Msg, Node, NodeExtras, Step};
-pub use summary::{SummaryManager, SummaryQuery, catch_up_prune, spawn_prune};
+pub use summary::{
+    BLOCKS_PER_EPOCH, SummaryManager, SummaryQuery, catch_up_prune, second_to_last_epoch_height,
+    spawn_prune, summary_candidate_end_height,
+};
 pub use wal::{
     Wal, end_height_message, proposal_message, remove_wal_segments_before, vote_message,
 };

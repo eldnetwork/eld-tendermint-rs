@@ -17,6 +17,40 @@ use prost::Message;
 const FRONTIER_APPSTATE_PATH: &str = "/frontier_appstate";
 const SNAPSHOT_QUERY_TOKEN_KEY: &str = "ELD_SNAPSHOT_QUERY_TOKEN";
 
+/// Epoch length in blocks. Matches `eld-chain` local-dev `blocks_per_epoch`.
+///
+/// Genesis/protocol config can replace this later. Summary live-range math uses it
+/// so at least two epochs stay above `end_height`.
+pub const BLOCKS_PER_EPOCH: i64 = 20;
+
+/// Start height of the second-to-last epoch at `tip`.
+///
+/// Epoch `E` is `tip / B`. This returns `(E - 1) * B` when `E >= 1`, else 0.
+/// That is only the epoch-rule ceiling on summary `end_height`: keep the previous
+/// and current epochs in the live range. The frontier may force a lower end
+/// height (see [`summary_candidate_end_height`]).
+#[must_use]
+pub fn second_to_last_epoch_height(tip: i64) -> i64 {
+    if tip < 0 || BLOCKS_PER_EPOCH <= 0 {
+        return 0;
+    }
+    let epoch = tip / BLOCKS_PER_EPOCH;
+    if epoch < 1 {
+        return 0;
+    }
+    (epoch - 1) * BLOCKS_PER_EPOCH
+}
+
+/// Summary `end_height` to write: `min(frontier, second_to_last_epoch_height(tip))`.
+///
+/// Frontier is the TTL watermark (`end_height` must not be newer). The epoch
+/// height is the two-epoch live-range ceiling. Whichever is older wins, so the
+/// live range is the larger of the TTL gap and the two-epoch gap.
+#[must_use]
+pub fn summary_candidate_end_height(frontier: i64, tip: i64) -> i64 {
+    frontier.min(second_to_last_epoch_height(tip))
+}
+
 /// Runs one ABCI query. The node crate implements this on `AbciApp`.
 ///
 /// Consensus cannot call `AbciApp` directly: the node crate already depends on this one.
@@ -53,12 +87,12 @@ impl<D: Db> SummaryManager<D> {
         }
     }
 
-    /// Asks the app for the snapshot at `frontier` and stores the summary.
+    /// Asks the app for the snapshot at `end_height` and stores the summary.
     ///
-    /// `block_id` is the full id of the block at `frontier`. The committed height
-    /// has to be `frontier`. A query error, a non-zero code, or an empty snapshot
-    /// is logged and not stored.
-    pub fn update_summary(&self, frontier: i64, state: &State, block_id: BlockId) {
+    /// `block_id` is the full id of the block at `end_height`. The tip must be
+    /// strictly above `end_height` so the live range is non-empty. A query error,
+    /// a non-zero code, or an empty snapshot is logged and not stored.
+    pub fn update_summary(&self, end_height: i64, state: &State, block_id: BlockId) {
         let token = match std::env::var(SNAPSHOT_QUERY_TOKEN_KEY) {
             Ok(token) if !token.is_empty() => token,
             Ok(_) => {
@@ -80,24 +114,33 @@ impl<D: Db> SummaryManager<D> {
                 return;
             }
         };
-        self.write_summary(&token, frontier, state, block_id);
+        self.write_summary(&token, end_height, state, block_id);
     }
 
-    fn write_summary(&self, token: &str, frontier: i64, state: &State, block_id: BlockId) {
-        if state.last_block_height != frontier {
+    fn write_summary(&self, token: &str, end_height: i64, state: &State, block_id: BlockId) {
+        if end_height <= 0 {
             log_line(
                 Level::Error,
                 "consensus",
-                "frontier does not match the committed block",
+                "summary end height must be positive",
+                &[("end_height", end_height.to_string().as_str())],
+            );
+            return;
+        }
+        if state.last_block_height <= end_height {
+            log_line(
+                Level::Error,
+                "consensus",
+                "tip is not above summary end height",
                 &[
-                    ("frontier", frontier.to_string().as_str()),
+                    ("end_height", end_height.to_string().as_str()),
                     ("height", state.last_block_height.to_string().as_str()),
                 ],
             );
             return;
         }
         let mut data = token.as_bytes().to_vec();
-        data.extend_from_slice(&frontier.to_le_bytes());
+        data.extend_from_slice(&end_height.to_le_bytes());
         let request = RequestQuery {
             data: data.into(),
             path: FRONTIER_APPSTATE_PATH.to_owned(),
@@ -112,7 +155,7 @@ impl<D: Db> SummaryManager<D> {
                     "consensus",
                     "frontier app state query failed",
                     &[
-                        ("frontier", frontier.to_string().as_str()),
+                        ("end_height", end_height.to_string().as_str()),
                         ("err", err.as_str()),
                     ],
                 );
@@ -124,7 +167,7 @@ impl<D: Db> SummaryManager<D> {
             "consensus",
             "frontier app state response",
             &[
-                ("frontier", frontier.to_string().as_str()),
+                ("end_height", end_height.to_string().as_str()),
                 ("code", response.code.to_string().as_str()),
                 ("bytes", response.value.len().to_string().as_str()),
                 ("log", response.log.as_str()),
@@ -141,7 +184,7 @@ impl<D: Db> SummaryManager<D> {
                     "consensus",
                     "frontier app state is not a summary body",
                     &[
-                        ("frontier", frontier.to_string().as_str()),
+                        ("end_height", end_height.to_string().as_str()),
                         ("err", err.to_string().as_str()),
                     ],
                 );
@@ -153,11 +196,11 @@ impl<D: Db> SummaryManager<D> {
                 Level::Error,
                 "consensus",
                 "frontier app state snapshot is empty",
-                &[("frontier", frontier.to_string().as_str())],
+                &[("end_height", end_height.to_string().as_str())],
             );
             return;
         }
-        let header = match summary_header(frontier, state, block_id, &body.state_snapshot) {
+        let header = match summary_header(end_height, state, block_id, &body.state_snapshot) {
             Ok(header) => header,
             Err(err) => {
                 log_line(
@@ -165,7 +208,7 @@ impl<D: Db> SummaryManager<D> {
                     "consensus",
                     "summary header was not built",
                     &[
-                        ("frontier", frontier.to_string().as_str()),
+                        ("end_height", end_height.to_string().as_str()),
                         ("err", err.to_string().as_str()),
                     ],
                 );
@@ -178,7 +221,7 @@ impl<D: Db> SummaryManager<D> {
                 "consensus",
                 "summary was not saved",
                 &[
-                    ("frontier", frontier.to_string().as_str()),
+                    ("end_height", end_height.to_string().as_str()),
                     ("err", err.to_string().as_str()),
                 ],
             );
@@ -194,7 +237,7 @@ impl<D: Db> SummaryManager<D> {
             "consensus",
             "saved summary",
             &[
-                ("frontier", frontier.to_string().as_str()),
+                ("end_height", end_height.to_string().as_str()),
                 ("bytes", response.value.len().to_string().as_str()),
             ],
         );
@@ -358,7 +401,7 @@ fn state_db_err(err: eld_tendermint_store::Error) -> crate::Error {
 }
 
 fn summary_header(
-    frontier: i64,
+    end_height: i64,
     state: &State,
     block_id: BlockId,
     snapshot: &[u8],
@@ -367,7 +410,7 @@ fn summary_header(
     let app_hash = Hash::from_bytes(&state.app_hash)?;
     SummaryHeader::build(
         SummaryInput {
-            end_height: frontier,
+            end_height,
             last_block_id: block_id,
             last_results_hash,
             app_hash,
@@ -465,6 +508,26 @@ mod tests {
     }
 
     #[test]
+    fn second_to_last_epoch_height_tracks_the_previous_epoch_start() {
+        assert_eq!(second_to_last_epoch_height(0), 0);
+        assert_eq!(second_to_last_epoch_height(19), 0);
+        assert_eq!(second_to_last_epoch_height(20), 0);
+        assert_eq!(second_to_last_epoch_height(39), 0);
+        assert_eq!(second_to_last_epoch_height(40), BLOCKS_PER_EPOCH);
+        assert_eq!(second_to_last_epoch_height(59), BLOCKS_PER_EPOCH);
+        assert_eq!(second_to_last_epoch_height(60), BLOCKS_PER_EPOCH * 2);
+    }
+
+    #[test]
+    fn summary_candidate_takes_the_older_of_frontier_and_epoch_ceiling() {
+        // Epoch ceiling binds when frontier is newer.
+        assert_eq!(summary_candidate_end_height(100, 45), BLOCKS_PER_EPOCH);
+        // Frontier binds when it is older than the epoch ceiling (larger live range).
+        assert_eq!(summary_candidate_end_height(10, 45), 10);
+        assert_eq!(summary_candidate_end_height(10, 15), 0);
+    }
+
+    #[test]
     fn update_summary_saves_block_one_id_and_replaces_the_snapshot() {
         let store = Arc::new(BlockStore::new(MemDb::new()));
         let block_id = block_one();
@@ -476,7 +539,7 @@ mod tests {
             Arc::clone(&store),
             None,
         )
-        .write_summary("token", 4, &committed_state(4), block_id.clone());
+        .write_summary("token", 4, &committed_state(40), block_id.clone());
         let header = store.load_summary_header().expect("header");
         let body = store.load_summary_body().expect("body");
         assert_eq!(header.end_height, 4);
@@ -492,7 +555,7 @@ mod tests {
             Arc::clone(&store),
             None,
         )
-        .write_summary("token", 9, &committed_state(9), block_id.clone());
+        .write_summary("token", 9, &committed_state(45), block_id.clone());
         let header = store.load_summary_header().expect("replaced header");
         let body = store.load_summary_body().expect("replaced body");
         assert_eq!(header.end_height, 9);
@@ -512,7 +575,7 @@ mod tests {
             Arc::clone(&store),
             None,
         )
-        .write_summary("token", 4, &committed_state(4), block_id.clone());
+        .write_summary("token", 4, &committed_state(40), block_id.clone());
         assert!(store.load_summary_header().is_none());
         assert!(store.load_summary_body().is_none());
 
@@ -524,7 +587,7 @@ mod tests {
             Arc::clone(&store),
             None,
         )
-        .write_summary("token", 4, &committed_state(4), block_id.clone());
+        .write_summary("token", 4, &committed_state(40), block_id.clone());
         assert!(store.load_summary_header().is_none());
 
         SummaryManager::new(
@@ -535,7 +598,7 @@ mod tests {
             Arc::clone(&store),
             None,
         )
-        .write_summary("token", 4, &committed_state(3), block_id);
+        .write_summary("token", 4, &committed_state(4), block_id);
         assert!(store.load_summary_header().is_none());
         assert!(store.load_summary_body().is_none());
     }

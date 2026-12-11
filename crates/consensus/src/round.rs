@@ -25,7 +25,7 @@ use prost::Message;
 use crate::capacity_summary::CapacitySummary;
 use crate::ensured::Ensured;
 use crate::error::Error;
-use crate::summary::{SummaryManager, SummaryQuery};
+use crate::summary::{SummaryManager, SummaryQuery, summary_candidate_end_height};
 use crate::votes::HeightVoteSet;
 use crate::wal::{self, Replay, Wal};
 
@@ -1961,14 +1961,17 @@ impl<E: ExecApp, C: MempoolApp, D: Db> Node<E, C, D> {
 
     /// Called by each caller of [`Self::try_finalize_commit`].
     ///
-    /// Continues only when `frontier` is greater than `end_height` on the saved
-    /// summary header. No header counts as height 0. The manager asks the app
-    /// and stores the summary. `last_block_id` is the committed block at
-    /// `frontier` (`chain_state.last_block_id` after finalize).
+    /// Writes a summary when the candidate end height is past the saved summary.
+    /// Candidate is `min(frontier, second_to_last_epoch_height(tip))`: frontier is
+    /// the TTL cap, the epoch height is the two-epoch live-range cap, and the
+    /// older one wins. No saved header counts as height 0. `last_block_id` is the
+    /// block at the candidate height.
     fn update_summary(&mut self) {
         let saved = self.block_store.load_summary_header();
-        let saved_frontier = saved.as_ref().map(|header| header.end_height).unwrap_or(0);
-        if self.frontier <= saved_frontier {
+        let saved_end = saved.as_ref().map(|header| header.end_height).unwrap_or(0);
+        let tip = self.chain_state.last_block_height;
+        let candidate = summary_candidate_end_height(self.frontier, tip);
+        if candidate <= saved_end || candidate <= 0 {
             return;
         }
         // `catchup` sets `replaying` and feeds the saved consensus log back through
@@ -1976,11 +1979,27 @@ impl<E: ExecApp, C: MempoolApp, D: Db> Node<E, C, D> {
         if self.replaying {
             return;
         }
-        let block_id = self.chain_state.last_block_id.clone();
+        let block_id = if candidate == tip {
+            self.chain_state.last_block_id.clone()
+        } else {
+            match self.block_store.load_block_meta(candidate) {
+                Some(meta) => meta.block_id,
+                None => {
+                    let end_height = candidate.to_string();
+                    log_line(
+                        Level::Error,
+                        "consensus",
+                        "summary end-height block is missing",
+                        &[("end_height", end_height.as_str())],
+                    );
+                    return;
+                }
+            }
+        };
         self.summary_manager
             .lock()
             .unwrap_or_else(|err| err.into_inner())
-            .update_summary(self.frontier, &self.chain_state, block_id);
+            .update_summary(candidate, &self.chain_state, block_id);
     }
 
     fn block_ok(&self, block: &Block) -> bool {
