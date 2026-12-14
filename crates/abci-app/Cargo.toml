@@ -15,6 +15,7 @@ keywords = ["eld", "blockchain", "tendermint", "abci"]
 categories = ["cryptocurrency"]
 
 [dependencies]
+abci-rs = "0.11.3"
 eld-app-client = { version = "0.0.1", path = "../app-client" }
 eld-app-common = { version = "0.0.1", path = "../app-common" }
 hex = "0.4"
@@ -22,15 +23,17 @@ libc = "0.2"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 sha2 = "0.10"
+tendermint-rpc = { version = "0.40.0", features = ["http-client"] }
 tracing = { version = "0.1", default-features = false, features = ["std"] }
 url = "2.5.4"
 
 [dev-dependencies]
+ed25519-dalek = "2.1.1"
 tempfile = "3.10.0"
 
 # Not `lints.workspace = true`: workspace forbids `unsafe_code`. This crate
-# denies it so `config::consensus_config` can allow the one `getuid` check
-# (same pattern as `eld-tendermint-config` hostname FFI).
+# denies it so `config::consensus_config` and `sys_disk` can allow the Unix FFI
+# they need (same pattern as `eld-tendermint-config` hostname FFI).
 [lints.rust]
 warnings = "deny"
 unsafe_code = "deny"
