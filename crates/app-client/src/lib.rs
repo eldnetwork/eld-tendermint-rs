@@ -3,4 +3,8 @@
 pub mod api;
 pub mod config;
 pub mod endpoint;
+pub mod facade;
 pub mod time;
+pub mod wallet_store_config;
+
+pub use facade::ChainClient;

@@ -8,7 +8,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
-- `eld-app-client` crate (`crates/app-client`): Tendermint RPC / ABCI helpers, node app REST, and `ClientConfig` / endpoint URL resolution (`api::abci`, `api::rest`, `config`, `endpoint`, `to_timespec`) ported from `eld-chain` `eld-client` with the same public signatures. Needs rustc 1.88 (toolchain bumped with this crate).
+- `eld-app-client` crate (`crates/app-client`): Tendermint RPC / ABCI helpers, node app REST, `ClientConfig` / endpoint URL resolution, `ChainClient` facade, and wallet store config (`api::abci`, `api::rest`, `config`, `endpoint`, `facade`, `wallet_store_config`, `to_timespec`) ported from `eld-chain` `eld-client` with the same public signatures. Needs rustc 1.88 (toolchain bumped with this crate).
 - `eld-app-common` crate (`crates/app-common`): holds the former `eld-chain` `eld-common` surface (accounts, txs, CADO, capacity, validation, wallet, fees, protocol constants, …) with the same public signatures. README covers modules, encoding, hex/ID conventions (from `TYPE_DESIGN.md`), and wallets. `NOTICE` for `Coin` third-party attribution lives here. `eld-chain` depends on this crate directly (no `eld-common` facade).
 
 ### Changed
