@@ -21,22 +21,35 @@ pub mod coin;
 pub mod constants;
 pub mod content_id;
 pub mod error;
+#[allow(missing_docs)]
+pub mod fee;
 pub mod hex_encoding;
 #[allow(missing_docs)]
 pub mod logging;
 pub mod manifest_id;
+#[allow(missing_docs)]
+pub mod missing_content;
 pub mod namespace;
 pub mod node_id;
 pub mod nonce;
+#[allow(missing_docs)]
+pub mod pinboard;
+#[allow(missing_docs)]
+pub mod protocol_constants;
 pub mod public_key;
 #[allow(missing_docs)]
 pub mod staking_account;
+#[allow(missing_docs)]
+pub mod storage;
 /// Transaction wire types, payloads, and signing.
 pub mod tx;
 #[allow(missing_docs)]
 pub mod utils;
 #[allow(missing_docs)]
+pub mod validation;
+#[allow(missing_docs)]
 pub mod validator;
+pub mod wallet;
 
 pub use address::Address;
 pub use capacity_merkle_root::CapacityMerkleRoot;
@@ -46,3 +59,4 @@ pub use content_id::ContentId;
 pub use manifest_id::ManifestId;
 pub use node_id::NodeId;
 pub use public_key::PublicKey;
+pub use wallet::Wallet;
