@@ -97,7 +97,7 @@ impl<'de> Deserialize<'de> for CapacityMerkleRoot {
     {
         struct CapacityMerkleRootVisitor;
 
-        impl<'de> Visitor<'de> for CapacityMerkleRootVisitor {
+        impl Visitor<'_> for CapacityMerkleRootVisitor {
             type Value = CapacityMerkleRoot;
 
             fn expecting(&self, formatter: &mut fmt::Formatter) -> fmt::Result {

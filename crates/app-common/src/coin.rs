@@ -35,7 +35,7 @@ impl<'de> Deserialize<'de> for Coin {
     {
         struct StrVisitor;
 
-        impl<'de> Visitor<'de> for StrVisitor {
+        impl Visitor<'_> for StrVisitor {
             type Value = Coin;
 
             fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {

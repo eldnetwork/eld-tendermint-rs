@@ -97,7 +97,7 @@ impl<'de> Deserialize<'de> for ManifestId {
     {
         struct ManifestIdVisitor;
 
-        impl<'de> Visitor<'de> for ManifestIdVisitor {
+        impl Visitor<'_> for ManifestIdVisitor {
             type Value = ManifestId;
 
             fn expecting(&self, formatter: &mut fmt::Formatter) -> fmt::Result {

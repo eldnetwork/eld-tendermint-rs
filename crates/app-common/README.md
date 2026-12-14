@@ -8,4 +8,8 @@ This crate is filled stepwise from `eld-chain`’s `eld-common`.
 
 **Layer 1:** `coin`, `content_id`, `manifest_id`, `node_id`, `challenge_id`, `capacity_seed`, `capacity_merkle_root`
 
-Tendermint consensus types stay in `eld-tendermint-types` / `eld-tendermint-proto`. Do not put app txs or accounts into those crates.
+**Layer 2:** `public_key`, `address` (no `TxPublicKey` dependency; that conversion stays in `eld-common` `tx`)
+
+**Layer 3:** `account`, `staking_account`, `validator` (`DeserializableBin` impls stay in `eld-common` `cado`; `wallet` waits on `tx`)
+
+Tendermint consensus types stay in `eld-tendermint-types` / `eld-tendermint-proto`. Do not put app txs or fee into those crates.
