@@ -2,6 +2,7 @@
 resolver = "2"
 members = [
     "crates/abci",
+    "crates/abci-app",
     "crates/app-client",
     "crates/app-common",
     "crates/blockchain",
