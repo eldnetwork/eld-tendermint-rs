@@ -16,4 +16,6 @@ This crate is filled stepwise from `eld-chain`’s `eld-common`.
 
 **Layer 5:** `capacity/` (merkle tree, slot allocator, config), `capacity_challenge`.
 
-Tendermint consensus types stay in `eld-tendermint-types` / `eld-tendermint-proto`. Do not put fee/cado into those crates.
+**Layer 6:** `cado` (paths, envelopes, `DeserializableBin`). `NamespaceRecord` stays in `eld-common`.
+
+Tendermint consensus types stay in `eld-tendermint-types` / `eld-tendermint-proto`. Do not put fee into those crates.
