@@ -8,7 +8,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
-- `eld-app-common` crate (`crates/app-common`): Layer 0 from `eld-chain` common — `error`, `constants`, `hex_encoding`, `nonce`, `logging`, `utils`.
+- `eld-app-common` crate (`crates/app-common`): Layer 0–1 from `eld-chain` common — `error`, `constants`, `hex_encoding`, `nonce`, `logging`, `utils`, `coin`, and typed IDs (`content_id`, `manifest_id`, `node_id`, `challenge_id`, `capacity_seed`, `capacity_merkle_root`). `NodeId::from_tendermint` was dropped; callers use `from_slice` on the Tendermint id bytes.
 - `eld-tendermint-proto::constants::MAX_BLOB_BYTES` so the ABCI app can share the 1 MiB content-channel cap without depending on the content reactor. `eld-tendermint-content` re-exports the same const.
 - `eld-tendermint-proto::constants::BLOCKS_PER_EPOCH` (was only on the consensus summary module). Consensus re-exports it.
 - `GET /status` returns the same JSON as the `status` RPC method, with `id` `-1`, so a load balancer can check the RPC port over HTTP.

@@ -2,13 +2,10 @@
 
 Shared Eld application types used by the ABCI app (and later the one-binary node).
 
-This crate is filled stepwise from `eld-chain`’s `eld-common`. Layer 0:
+This crate is filled stepwise from `eld-chain`’s `eld-common`.
 
-- `error` — `EldError` and helpers
-- `constants` — compile-time protocol and path constants
-- `hex_encoding` — fixed-length hex parse/emit for typed IDs
-- `nonce` — account nonce
-- `logging` — log field sanitizers
-- `utils` — small JSON helpers
+**Layer 0:** `error`, `constants`, `hex_encoding`, `nonce`, `logging`, `utils`
 
-Tendermint consensus types stay in `eld-tendermint-types` / `eld-tendermint-proto`. Do not put app balances, txs, or accounts into those crates.
+**Layer 1:** `coin`, `content_id`, `manifest_id`, `node_id`, `challenge_id`, `capacity_seed`, `capacity_merkle_root`
+
+Tendermint consensus types stay in `eld-tendermint-types` / `eld-tendermint-proto`. Do not put app txs or accounts into those crates.
