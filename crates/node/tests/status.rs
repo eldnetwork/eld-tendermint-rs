@@ -802,6 +802,7 @@ fn read_matching(
     }
 }
 
+#[allow(clippy::result_large_err)] // tungstenite::Error is large; this is a test helper only.
 fn read_ws(socket: &mut Socket, timeout: Duration) -> Result<Value, tungstenite::Error> {
     match socket.get_mut() {
         MaybeTlsStream::Plain(tcp) => tcp.set_read_timeout(Some(timeout)).expect("timeout"),

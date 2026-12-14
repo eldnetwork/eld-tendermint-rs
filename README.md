@@ -4,7 +4,7 @@
 [![Release](https://img.shields.io/github/v/release/eldnetwork/eld-tendermint-rs?include_prereleases&sort=date&display_name=tag)](https://github.com/eldnetwork/eld-tendermint-rs/releases/latest)
 [![Docker image](https://img.shields.io/badge/docker-ghcr.io%2Feldnetwork%2Feld--tendermint--rs-2496ED?logo=docker&logoColor=white)](https://github.com/eldnetwork/eld-tendermint-rs/pkgs/container/eld-tendermint-rs)
 [![License](https://img.shields.io/badge/license-Apache--2.0-blue.svg)](LICENSE)
-[![Rust](https://img.shields.io/badge/rust-1.86.0-DEA584?logo=rust&logoColor=white)](rust-toolchain.toml)
+[![Rust](https://img.shields.io/badge/rust-1.88.0-DEA584?logo=rust&logoColor=white)](rust-toolchain.toml)
 
 ## Purpose
 
@@ -192,7 +192,7 @@ The WAL frame is a 4-byte Castagnoli CRC32C over the protobuf only, then a 4-byt
 
 ## CI
 
-The minimum supported Rust is 1.86.0 with edition 2024. Both are pinned in `rust-toolchain.toml` and `[workspace.package]`. CI builds that toolchain, and it is the one this repo supports. Install [gitleaks](https://github.com/gitleaks/gitleaks), [cargo-audit](https://github.com/rustsec/rustsec) 0.22.2+, and [cargo-deny](https://github.com/EmbarkStudios/cargo-deny) (`brew install gitleaks cargo-audit cargo-deny` on macOS).
+The minimum supported Rust is 1.88.0 with edition 2024. Both are pinned in `rust-toolchain.toml` and `[workspace.package]`. CI builds that toolchain, and it is the one this repo supports. Install [gitleaks](https://github.com/gitleaks/gitleaks), [cargo-audit](https://github.com/rustsec/rustsec) 0.22.2+, and [cargo-deny](https://github.com/EmbarkStudios/cargo-deny) (`brew install gitleaks cargo-audit cargo-deny` on macOS).
 
 ```bash
 ./scripts/ci.sh
