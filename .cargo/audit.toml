@@ -6,8 +6,15 @@
 # 5.1.0, which those crates do not use yet. On 4.1.3 that backend is
 # selected only on nightly, and this repo builds with stable 1.88.0.
 # tendermint-rpc 0.40 (eld-app-client) pins reqwest 0.11 / rustls 0.21.
+# Unmaintained notices, not vulnerabilities:
+# paste comes from flex-error in tendermint 0.40.
+# rustls-pemfile 1.0 comes from that same reqwest 0.11 pin.
+# bincode 1.3 is the on-disk encoding for app records; bincode 2 is a different format.
 [advisories]
 ignore = [
+    "RUSTSEC-2024-0436",
+    "RUSTSEC-2025-0134",
+    "RUSTSEC-2025-0141",
     "RUSTSEC-2026-0098",
     "RUSTSEC-2026-0099",
     "RUSTSEC-2026-0104",
