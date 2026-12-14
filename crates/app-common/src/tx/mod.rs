@@ -7,7 +7,7 @@ pub(crate) mod payload;
 pub(crate) mod payloads;
 
 pub use envelope::{Tx, validate_message_and_build_post_message_tx};
-pub use event::{EventAttribute, create_event_attribute};
+pub use event::create_event_attribute;
 pub use parts::{HasAmount, HasSender, TxAmount, TxPublicKey, TxSig};
 pub use payload::{Payload, PayloadInner, TxType};
 pub use payloads::{

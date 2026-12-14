@@ -1,6 +1,7 @@
 //! Tendermint broadcast_tx_commit via JSON-RPC.
 
 use crate::api::abci::wire_bytes_to_tx_hash;
+use crate::config::client_config::ClientConfig;
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD as BASE64_STANDARD;
 use eld_app_common::error::EldError;
@@ -175,8 +176,9 @@ pub fn broadcast_tx_hash(response: &Value, tx_wire_hex: &str) -> Result<Hash, El
     Ok(wire_bytes_to_tx_hash(tx_wire_hex.as_bytes()))
 }
 
-pub async fn send_tx_rpc(node_url: &str, hex_encoded: &str) -> Result<Value, EldError> {
+pub async fn send_tx_rpc(config: &ClientConfig, hex_encoded: &str) -> Result<Value, EldError> {
     let client = reqwest::Client::new();
+    let url = config.get_node_url()?;
     let tx_base64 = base64::engine::general_purpose::STANDARD.encode(hex_encoded);
 
     let body = serde_json::json!({
@@ -187,7 +189,7 @@ pub async fn send_tx_rpc(node_url: &str, hex_encoded: &str) -> Result<Value, Eld
     });
 
     let response = client
-        .post(node_url)
+        .post(&url)
         .header("Content-Type", "application/json")
         .json(&body)
         .send()

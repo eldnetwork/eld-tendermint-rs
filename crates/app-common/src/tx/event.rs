@@ -1,24 +1,12 @@
-//! Indexed event attributes for delivered txs.
-//!
-//! The ABCI socket layer (`abci-rs`) owns the wire `EventAttribute` type. This crate
-//! keeps a matching owned form so it does not depend on `abci-rs` (rustc/time pins).
+use abci::types::EventAttribute;
 
-/// Indexed key/value attribute attached to an ABCI `Event`.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct EventAttribute {
-    /// Attribute key bytes (usually UTF-8).
-    pub key: Vec<u8>,
-    /// Attribute value bytes (usually UTF-8).
-    pub value: Vec<u8>,
-    /// Whether indexers should index this attribute.
-    pub index: bool,
-}
-
-/// Builds an indexed event attribute from UTF-8 key and value strings.
+/// Builds an indexed ABCI event attribute from UTF-8 key and value strings.
+#[allow(clippy::let_and_return)] // match former eld-common body
 pub fn create_event_attribute(key: String, value: String) -> EventAttribute {
-    EventAttribute {
-        key: key.into_bytes(),
-        value: value.into_bytes(),
+    let e = EventAttribute {
+        key: key.as_bytes().to_vec(),
+        value: value.as_bytes().to_vec(),
         index: true,
-    }
+    };
+    e
 }

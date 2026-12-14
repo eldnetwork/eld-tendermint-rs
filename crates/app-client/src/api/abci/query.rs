@@ -1,6 +1,7 @@
 //! Read-only RPC / HTTP query helpers against the configured node URL.
 
 use super::{AbciHttpApi, AbciInfoWrapper, SummaryHeader};
+use crate::config::client_config::ClientConfig;
 use eld_app_common::account::Account;
 use eld_app_common::address::Address;
 use eld_app_common::cado::CadoType;
@@ -11,8 +12,8 @@ use eld_app_common::staking_account::StakingAccount;
 use eld_app_common::utils::json_number_array_as_bytes;
 use tendermint_rpc::endpoint::block::Response;
 
-pub fn abci_http_api(node_url: &str) -> Result<AbciHttpApi, EldError> {
-    AbciHttpApi::new(node_url.to_string())
+pub(crate) fn abci_http_api(config: &ClientConfig) -> Result<AbciHttpApi, EldError> {
+    AbciHttpApi::new(config.get_node_url()?)
 }
 
 fn next_nonce_from_account(account: &Account) -> Result<Nonce, EldError> {
@@ -27,63 +28,63 @@ fn next_nonce_from_account(account: &Account) -> Result<Nonce, EldError> {
 }
 
 pub async fn get_account_by_address(
-    node_url: &str,
+    config: &ClientConfig,
     address: String,
 ) -> Result<Option<Account>, EldError> {
-    let api = abci_http_api(node_url)?;
+    let api = abci_http_api(config)?;
     api.get_account_by_address(&address).await
 }
 
-pub async fn get_block(node_url: &str, height: u64) -> Result<Response, EldError> {
-    let api = abci_http_api(node_url)?;
+pub async fn get_block(config: &ClientConfig, height: u64) -> Result<Response, EldError> {
+    let api = abci_http_api(config)?;
     api.get_block(height).await
 }
 
-pub async fn get_abci_info(node_url: &str) -> Result<AbciInfoWrapper, EldError> {
-    let api = abci_http_api(node_url)?;
+pub async fn get_abci_info(config: &ClientConfig) -> Result<AbciInfoWrapper, EldError> {
+    let api = abci_http_api(config)?;
     api.get_latest_abci_info().await
 }
 
-pub async fn get_summary(node_url: &str) -> Result<SummaryHeader, EldError> {
-    let api = abci_http_api(node_url)?;
+pub async fn get_summary(config: &ClientConfig) -> Result<SummaryHeader, EldError> {
+    let api = abci_http_api(config)?;
     api.get_summary().await
 }
 
 pub async fn get_staking_account(
-    node_url: &str,
+    config: &ClientConfig,
     address: &str,
 ) -> Result<Option<StakingAccount>, EldError> {
-    let api = abci_http_api(node_url)?;
+    let api = abci_http_api(config)?;
     api.get_staking_account(address).await
 }
 
 pub async fn get_next_nonce_for_account(
-    node_url: &str,
+    config: &ClientConfig,
     address: String,
 ) -> Result<Option<Nonce>, EldError> {
-    match get_account_by_address(node_url, address).await? {
+    match get_account_by_address(config, address).await? {
         Some(account) => Ok(Some(next_nonce_from_account(&account)?)),
         None => Ok(None),
     }
 }
 
 pub async fn is_capacity_provider_registered(
-    node_url: &str,
+    config: &ClientConfig,
     provider_address: &str,
 ) -> Result<bool, EldError> {
-    let api = abci_http_api(node_url)?;
+    let api = abci_http_api(config)?;
     api.is_capacity_provider_registered(provider_address).await
 }
 
 pub async fn get_next_nonce_for_account_cado(
-    node_url: &str,
+    config: &ClientConfig,
     address: String,
 ) -> Result<Option<Nonce>, EldError> {
     let addr = Address::parse_hex_str(&address)?;
     let path = CadoPath::new(CadoType::Account, CadoPathKey::Address(addr))?
         .as_str()
         .to_string();
-    let api = abci_http_api(node_url)?;
+    let api = abci_http_api(config)?;
     let response = api.get_cado(path).await?;
 
     let Some(cado) = response.get("Mutable") else {
@@ -106,8 +107,11 @@ pub async fn get_next_nonce_for_account_cado(
     Ok(Some(next_nonce_from_account(&account)?))
 }
 
-pub async fn get_account_from_cado(node_url: &str, path: String) -> Result<Account, EldError> {
-    let api = abci_http_api(node_url)?;
+pub async fn get_account_from_cado(
+    config: &ClientConfig,
+    path: String,
+) -> Result<Account, EldError> {
+    let api = abci_http_api(config)?;
     let response = api.get_cado(path.clone()).await?;
 
     if let Some(cado) = response.get("Mutable") {

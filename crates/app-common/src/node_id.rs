@@ -42,6 +42,15 @@ impl NodeId {
         Ok(Self { bytes: value })
     }
 
+    /// Builds an id from a Tendermint node id.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`EldError::ValidationError`] when the Tendermint id is not [`Self::LEN`] bytes.
+    pub fn from_tendermint(id: &tendermint::node::Id) -> Result<Self, EldError> {
+        Self::from_slice(id.as_bytes())
+    }
+
     /// Parses 40 hexadecimal digits. An optional `0x` / `0X` prefix is accepted.
     ///
     /// # Errors

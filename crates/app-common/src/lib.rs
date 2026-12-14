@@ -59,4 +59,5 @@ pub use content_id::ContentId;
 pub use manifest_id::ManifestId;
 pub use node_id::NodeId;
 pub use public_key::PublicKey;
+pub use tx::create_event_attribute;
 pub use wallet::Wallet;
