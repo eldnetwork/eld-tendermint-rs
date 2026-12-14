@@ -8,7 +8,7 @@ license.workspace = true
 repository.workspace = true
 homepage.workspace = true
 publish = false
-description = "Eld ABCI application (node config and forthcoming app logic). Ported from eld-chain node_app."
+description = "Eld ABCI application (node config, app state, storage, and helpers). Ported from eld-chain node_app."
 readme = "README.md"
 documentation = "https://github.com/eldnetwork/eld-tendermint-rs/blob/main/crates/abci-app/README.md"
 keywords = ["eld", "blockchain", "tendermint", "abci"]
@@ -16,24 +16,36 @@ categories = ["cryptocurrency"]
 
 [dependencies]
 abci-rs = "0.11.3"
+bincode = "1.3"
+blake3 = "1.5"
 eld-app-client = { version = "0.0.1", path = "../app-client" }
 eld-app-common = { version = "0.0.1", path = "../app-common" }
+eld-tendermint-proto = { version = "0.0.1", path = "../proto" }
+hash-db = "0.16"
+hash256-std-hasher = "0.15.2"
 hex = "0.4"
 libc = "0.2"
+memory-db = "0.32"
+patricia_tree = "0.10.1"
+prost = "0.13"
+reference-trie = "=0.29.2"
+rocksdb = "0.24.0"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 sha2 = "0.10"
 tendermint-rpc = { version = "0.40.0", features = ["http-client"] }
 tracing = { version = "0.1", default-features = false, features = ["std"] }
+trie-db = "=0.31.0"
 url = "2.5.4"
+zstd = "0.14"
 
 [dev-dependencies]
 ed25519-dalek = "2.1.1"
 tempfile = "3.10.0"
+tracing-subscriber = { version = "0.3", default-features = false, features = ["fmt", "std"] }
 
 # Not `lints.workspace = true`: workspace forbids `unsafe_code`. This crate
-# denies it so `config::consensus_config` and `sys_disk` can allow the Unix FFI
-# they need (same pattern as `eld-tendermint-config` hostname FFI).
+# denies it so config/sys_disk Unix FFI can allow the blocks they need.
 [lints.rust]
 warnings = "deny"
 unsafe_code = "deny"
