@@ -17,11 +17,7 @@ use prost::Message;
 const FRONTIER_APPSTATE_PATH: &str = "/frontier_appstate";
 const SNAPSHOT_QUERY_TOKEN_KEY: &str = "ELD_SNAPSHOT_QUERY_TOKEN";
 
-/// Epoch length in blocks. Matches `eld-chain` local-dev `blocks_per_epoch`.
-///
-/// Genesis/protocol config can replace this later. Summary live-range math uses it
-/// so at least two epochs stay above `end_height`.
-pub const BLOCKS_PER_EPOCH: i64 = 20;
+pub use eld_tendermint_proto::constants::BLOCKS_PER_EPOCH;
 
 /// Start height of the second-to-last epoch at `tip`.
 ///

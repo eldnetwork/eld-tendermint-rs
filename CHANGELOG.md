@@ -9,6 +9,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 ### Added
 
 - `eld-tendermint-proto::constants::MAX_BLOB_BYTES` so the ABCI app can share the 1 MiB content-channel cap without depending on the content reactor. `eld-tendermint-content` re-exports the same const.
+- `eld-tendermint-proto::constants::BLOCKS_PER_EPOCH` (was only on the consensus summary module). Consensus re-exports it.
 - `GET /status` returns the same JSON as the `status` RPC method, with `id` `-1`, so a load balancer can check the RPC port over HTTP.
 - `OPTIONS` returns 200 with CORS headers that allow any origin, so a browser can call the RPC port. The same headers are sent on every REST and JSON-RPC response.
 
