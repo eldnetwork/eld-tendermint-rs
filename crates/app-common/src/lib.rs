@@ -6,6 +6,8 @@
 pub mod account;
 pub mod address;
 pub mod capacity_merkle_root;
+#[allow(missing_docs)]
+pub mod capacity_proof;
 pub mod capacity_seed;
 pub mod challenge_id;
 #[allow(missing_docs)]
@@ -18,11 +20,14 @@ pub mod hex_encoding;
 #[allow(missing_docs)]
 pub mod logging;
 pub mod manifest_id;
+pub mod namespace;
 pub mod node_id;
 pub mod nonce;
 pub mod public_key;
 #[allow(missing_docs)]
 pub mod staking_account;
+/// Transaction wire types, payloads, and signing.
+pub mod tx;
 #[allow(missing_docs)]
 pub mod utils;
 #[allow(missing_docs)]
