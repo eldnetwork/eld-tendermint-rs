@@ -72,6 +72,19 @@ pub struct ClientConfig {
 }
 
 impl ClientConfig {
+    /// Load and validate a client config JSON file.
+    ///
+    /// See the crate’s `config/config.json.example` for the expected fields.
+    ///
+    /// # Examples
+    ///
+    /// ```rust,no_run
+    /// use eld_app_client::config::ClientConfig;
+    ///
+    /// let config = ClientConfig::from_file("config/config.json")?;
+    /// let _rpc = config.get_node_url()?;
+    /// # Ok::<(), eld_app_common::error::EldError>(())
+    /// ```
     pub fn from_file(file: &str) -> Result<Self, eld_app_common::error::EldError> {
         crate::config::config_loader::load_config_file(file)
     }

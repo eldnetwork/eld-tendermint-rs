@@ -24,6 +24,43 @@ use tendermint_rpc::endpoint::block::Response;
 ///
 /// Construct with [`Self::new`] when you only need read-only queries, or [`Self::with_wallets`]
 /// when calling wallet-dependent methods (`transfer`, `stake`, etc.).
+///
+/// # Examples
+///
+/// Query an account (needs `config/config.json`; see the crate `config/config.json.example`):
+///
+/// ```rust,no_run
+/// use eld_app_client::config::ClientConfig;
+/// use eld_app_client::ChainClient;
+/// use eld_app_common::fee::FeeConfig;
+///
+/// # async fn demo() -> Result<(), Box<dyn std::error::Error>> {
+/// let config = ClientConfig::from_file("config/config.json")?;
+/// let client = ChainClient::new(config, FeeConfig::default());
+/// if let Some(account) = client.get_account("0x1234567890123456789012345678901234567890".into()).await? {
+///     println!("balance={}", account.balance().amount());
+/// }
+/// # Ok(())
+/// # }
+/// ```
+///
+/// Sign and broadcast a transfer (also needs `config/consensus_config.json` and
+/// `wallets/wallets.json`):
+///
+/// ```rust,no_run
+/// use eld_app_client::config::{get_client_setup, WALLETS_PATH};
+/// use eld_app_client::ChainClient;
+///
+/// # async fn demo() -> Result<(), Box<dyn std::error::Error>> {
+/// let setup = get_client_setup()?;
+/// let client = ChainClient::with_wallets(setup.config, setup.fee_config, WALLETS_PATH)?;
+/// let submitted = client
+///     .transfer("my-wallet".into(), "0xabcdefabcdefabcdefabcdefabcdefabcdefabcd".into(), 1_000)
+///     .await?;
+/// println!("tx_hash={}", submitted.tx_hash);
+/// # Ok(())
+/// # }
+/// ```
 #[derive(Clone)]
 pub struct ChainClient {
     pub(crate) config: ClientConfig,
