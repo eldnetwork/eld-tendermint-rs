@@ -5,6 +5,9 @@
 #[allow(missing_docs)]
 pub mod account;
 pub mod address;
+#[allow(missing_docs)]
+pub mod capacity;
+pub mod capacity_challenge;
 pub mod capacity_merkle_root;
 #[allow(missing_docs)]
 pub mod capacity_proof;
