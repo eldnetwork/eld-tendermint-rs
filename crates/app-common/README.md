@@ -2,9 +2,9 @@
 
 Protocol types, transaction wire format, and validation for the [Eld](https://github.com/eldnetwork/eld-chain) app.
 
-This is the shared on-chain type layer used by the ABCI app (and later the one-binary node). It was ported from `eld-chain`’s `eld-common`. Experimental; not on crates.io (`publish = false`).
+This is the shared on-chain type layer used by the ABCI app (and later the one-binary node). It was ported from the former `eld-chain` `eld-common` crate. Experimental; not on crates.io (`publish = false`).
 
-`eld-common` in the sibling `eld-chain` repo remains a thin re-export for callers that still need Tendermint/`abci-rs` helpers (`to_timespec`, ABCI `create_event_attribute`). Tendermint consensus types stay in `eld-tendermint-types` / `eld-tendermint-proto`.
+`eld-chain` depends on this crate directly. Tendermint/`abci-rs` host helpers stay in that repo until the one-binary merge (`eld-client::time::to_timespec`, `eld-node` ABCI `create_event_attribute`). Tendermint consensus types stay in `eld-tendermint-types` / `eld-tendermint-proto`.
 
 HTTP clients, config, and wallet file I/O live in [`eld-client`](https://github.com/eldnetwork/eld-chain/tree/main/client).
 
@@ -45,7 +45,7 @@ From the sibling `eld-chain` workspace (path pin; same checkout as the node):
 eld-app-common = { path = "../../eld-tendermint-rs/crates/app-common", version = "0.0.1" }
 ```
 
-Most `eld-chain` crates still depend on `eld-common`, which re-exports this crate. Rust imports use the underscore name: `eld_app_common` (or `eld_common` via the facade).
+`eld-chain` path-deps this crate from the sibling checkout. Rust imports use the underscore name: `eld_app_common`.
 
 ## Quick start
 
@@ -68,13 +68,22 @@ v0 uses two codecs on the wire.
 | **serde_json** | Transaction signing and mempool/block bytes (UTF-8 hex of signed JSON). HTTP, config, wallets. `Coin` amounts are decimal strings. |
 | **bincode** | CADO payload bytes, GossipSub sync messages (in the node), persisted pinboard metadata. |
 
-## Hex and typed IDs
+## ID and hex conventions
 
-Domain types store raw bytes. String form is for JSON, logs, and CLI input. Canonical output is lowercase hex.
+Domain types store raw bytes. String form is for JSON, logs, and CLI input. Canonical output is lowercase hex. This is the current library behavior, not a frozen mainnet spec.
 
-**Parse:** accept an optional `0x` / `0X` prefix and case-insensitive hex of the exact byte length.
+**Parse (all of these types):** accept an optional `0x` / `0X` prefix and case-insensitive hex digits of the exact byte length. Do not require a prefix on HTTP, tx JSON, CLI, or serde input — clients in testing send both forms.
 
-**Display / serde:** keep the historical wire form per type (`Address` and some IDs use a `0x` prefix on output; others do not). See `hex_encoding` and the type docs. Canonical copy of the table: [`eld-chain` `common/TYPE_DESIGN.md`](https://github.com/eldnetwork/eld-chain/blob/main/common/TYPE_DESIGN.md).
+**Display / serde serialize:** keep the historical wire form so existing clients do not break. Prefix on output is a per-type compatibility choice, not a second parse rule. Both string forms are produced only by `encode_hex` / `encode_hex_0x` in `hex_encoding.rs`.
+
+| Type | Size | Parse | Canonical display / serde |
+|---|---|---|---|
+| `Address` | 20 bytes | optional `0x` / `0X`, exactly 40 hex digits | `hex()` has no prefix; `Display` / serde / `hex_with_prefix()` is `0x` + lowercase |
+| `ContentId`, `ManifestId` | 32 bytes | optional `0x` / `0X`, exactly 64 hex digits | `0x` + lowercase |
+| `PublicKey` | 32 bytes (Ed25519) | optional `0x` / `0X` | lowercase hex, no `0x` |
+| `ChallengeId`, `CapacitySeed`, `CapacityMerkleRoot` | 32 bytes | optional `0x` / `0X`, exactly 64 hex digits | lowercase hex, **no** `0x` (matches current P2P / proof tx edges) |
+
+Typed IDs are for in-crate use. Some wire structs (several tx fields) still use `String` or `[u8; 32]` at the edge; convert at those boundaries rather than changing the wire format in place.
 
 Account addresses are `SHA-256(ed25519_verifying_key)[..20]`.
 
@@ -91,7 +100,8 @@ Account addresses are `SHA-256(ed25519_verifying_key)[..20]`.
 |---|---|
 | [CHANGELOG.md](../../CHANGELOG.md) | Node / workspace changelog (includes this crate) |
 | [LICENSE](../../LICENSE) | Apache-2.0 (workspace) |
+| [NOTICE](NOTICE) | Third-party attribution (`Coin`) |
 
 ## License
 
-Apache-2.0. Copyright Eld network. See [LICENSE](../../LICENSE).
+Apache-2.0. Copyright Eld network. See [LICENSE](../../LICENSE) and [NOTICE](NOTICE).
