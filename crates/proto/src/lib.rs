@@ -20,6 +20,8 @@ pub mod content {
     include!("prost/tendermint.content.rs");
 }
 
+pub mod constants;
+
 pub mod crypto {
     include!("prost/tendermint.crypto.rs");
 }

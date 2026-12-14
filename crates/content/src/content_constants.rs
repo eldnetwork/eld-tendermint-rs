@@ -2,8 +2,7 @@
 
 use std::time::Duration;
 
-/// Largest blob a push or response may carry. Pinboard messages stop at 1 MiB.
-pub const MAX_BLOB_BYTES: usize = 1024 * 1024;
+pub use eld_tendermint_proto::constants::MAX_BLOB_BYTES;
 
 /// Reassembled message cap. One max blob, plus protobuf tags and a content id.
 pub const RECV_MESSAGE_CAPACITY: usize = MAX_BLOB_BYTES + 4096;
