@@ -1,0 +1,25 @@
+[package]
+name = "eld-app-common"
+version = "0.0.1"
+authors.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+publish = false
+description = "Eld app shared types: errors, constants, hex IDs helpers, nonce, logging, and JSON utils. Ported stepwise from eld-chain common."
+readme = "README.md"
+documentation = "https://github.com/eldnetwork/eld-tendermint-rs/blob/main/crates/app-common/README.md"
+keywords = ["eld", "blockchain"]
+categories = ["cryptocurrency"]
+
+[dependencies]
+hex = { version = "0.4", features = ["serde"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+thiserror = "2"
+tracing = { version = "0.1", default-features = false, features = ["std"] }
+
+[lints]
+workspace = true
