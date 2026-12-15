@@ -1,4 +1,14 @@
-//! Indexed transaction wire types (ported from `eld-chain` `node_app` indexer).
+//! Transaction indexer (wire types + Tendermint RPC sync/prune workers).
+//!
+//! Ported from `eld-chain` `node_app` indexer. Sync and prune run on dedicated
+//! OS threads with their own current-thread Tokio runtimes so they never enter
+//! the ABCI DeliverTx / Commit path.
+
+pub mod prune;
+pub mod sync;
+pub mod transaction_indexer;
+
+pub use transaction_indexer::TransactionIndexer;
 
 use eld_app_common::tx::Tx;
 use serde::{Deserialize, Serialize};
