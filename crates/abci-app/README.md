@@ -18,5 +18,6 @@ Protocol types: [`eld-app-common`](../app-common/README.md). HTTP helpers: [`eld
 | `app_state` | `AppState`, tip/hash/snapshots, state trie, live pins (unit tests stay in `eld-node`) |
 | `indexer` | `IndexedTransaction`, `IndexedEvent`, `TransactionStatus` wire types |
 | `content` | `ContentTempStorage` trait |
+| `capacity` | `CapacityManager`, registration, challenge validator, missing-content tracker, `on_ready` |
 
 `eld-node` in eld-chain re-exports these modules for existing `crate::…` paths.

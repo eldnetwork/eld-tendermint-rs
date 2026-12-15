@@ -2,6 +2,7 @@
 
 pub mod app_state;
 pub mod broadcast_log;
+pub mod capacity;
 pub mod config;
 pub mod content;
 pub mod errors;
