@@ -14,6 +14,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Changed
 
+- `AbciApp` calls either the ABCI sockets or `LocalAbciApp`. `eld-tendermint start` still dials the sockets. The begin-block height, `broadcast_tx_commit` waiter, and content waiter stay on `AbciApp`.
 - `build_abci_connections` in `eld-abci-app` constructs the five ABCI connections, the chain tip, and the first-commit ready receiver without binding a port. `eld-node` still wraps those connections in the ABCI server and listens.
 - Workspace / toolchain rustc is **1.88.0** (was 1.86.0) so `eld-app-client` can use `tendermint-rpc` / `reqwest`.
 - `eld-tendermint-proto::constants::MAX_BLOB_BYTES` so the ABCI app can share the 1 MiB content-channel cap without depending on the content reactor. `eld-tendermint-content` re-exports the same const.

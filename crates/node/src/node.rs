@@ -741,7 +741,9 @@ pub(crate) fn connect_app(proxy_app: &str) -> Result<AbciApp, Error> {
             ("appHash", app_hash.as_str()),
         ],
     );
-    Ok(AbciApp::new(query, snapshot, mempool, consensus, content))
+    Ok(AbciApp::new_remote(
+        query, snapshot, mempool, consensus, content,
+    ))
 }
 
 fn dial_abci(proxy_app: &str, addr: &str, connection: &'static str) -> SocketClient {
