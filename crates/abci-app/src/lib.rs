@@ -1,5 +1,6 @@
 //! Eld ABCI application library (ported incrementally from `eld-chain` `node_app`).
 
+pub mod abci_interface;
 pub mod app_state;
 pub mod broadcast_log;
 pub mod capacity;

@@ -5,8 +5,6 @@ version = 4
 [[package]]
 name = "abci-rs"
 version = "0.11.3"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "69ceec74d04406715a8ad6ac2260d1b9528597026fc01c40a807776411f827f0"
 dependencies = [
  "async-trait",
  "bytes",
@@ -584,6 +582,7 @@ name = "eld-abci-app"
 version = "0.0.1"
 dependencies = [
  "abci-rs",
+ "async-trait",
  "bincode",
  "blake3",
  "ed25519-dalek",
@@ -594,6 +593,7 @@ dependencies = [
  "hash256-std-hasher",
  "hex",
  "libc",
+ "lz4",
  "memory-db",
  "patricia_tree",
  "prost 0.13.5",
@@ -1737,6 +1737,15 @@ name = "log"
 version = "0.4.34"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "f9f8bd3e56ce4dfc153cf470fffbfa98c7620958b312ca5c3a4b8d5181fd13c6"
+
+[[package]]
+name = "lz4"
+version = "1.28.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "a20b523e860d03443e98350ceaac5e71c6ba89aea7d960769ec3ce37f4de5af4"
+dependencies = [
+ "lz4-sys",
+]
 
 [[package]]
 name = "lz4-sys"
@@ -3053,8 +3062,6 @@ dependencies = [
 [[package]]
 name = "tendermint-proto"
 version = "0.23.7"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "b71f925d74903f4abbdc4af0110635a307b3cb05b175fdff4a7247c14a4d0874"
 dependencies = [
  "bytes",
  "flex-error",

@@ -46,3 +46,9 @@ unwrap_used = "deny"
 expect_used = "deny"
 dbg_macro = "deny"
 todo = "deny"
+
+# Eld-patched ABCI socket + proto (RestoreAppState / Content). Version 0.23.7 only
+# replaces crates.io deps that ask for 0.23.x; tendermint-rpc 0.40 keeps crates.io 0.40.x.
+[patch.crates-io]
+tendermint-proto = { path = "vendor/tendermint-proto" }
+abci-rs = { path = "vendor/abci-rs" }
