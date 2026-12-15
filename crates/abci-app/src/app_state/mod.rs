@@ -12,7 +12,7 @@ mod cado_hash;
 mod envelope;
 mod tip;
 
-pub use app::AppState;
+pub use app::{AppState, lookup_cado_by_path_excluding_current_cache};
 pub use app_hash::AppHash;
 pub use cado_hash::{AccountWithCadoHash, StakingAccountWithCadoHash};
 pub use frontier_snapshot::FrontierSnapshotStore;

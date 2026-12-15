@@ -4,9 +4,11 @@ use crate::app_state::envelope::AppStateEnvelope;
 use crate::app_state::{AppStateTip, latest_app_state_snapshot_path, latest_app_state_tip_path};
 use crate::errors::handle_fatal_eld_error;
 use crate::storage::traits::CADOStorage;
+use eld_app_common::cado::{CadoBody, CadoPath};
 use eld_app_common::error::EldError;
 use eld_app_common::storage::AccountStorage;
 use serde::{Deserialize, Serialize};
+use std::sync::{Arc, Mutex};
 use tracing::{error, info};
 
 #[derive(Debug, Default, Clone, Serialize, Deserialize)]
@@ -164,4 +166,30 @@ impl AppState {
 
         Ok(())
     }
+}
+
+/// Resolves a CADO from last-committed in-memory cache, then RocksDB.
+///
+/// Does not read `current_state` block staging — for mempool / committed-head reads.
+pub fn lookup_cado_by_path_excluding_current_cache(
+    committed_state: &Arc<Mutex<AppState>>,
+    storage: &impl CADOStorage,
+    path: &CadoPath,
+) -> Result<Option<CadoBody>, EldError> {
+    let committed_snapshot = committed_state
+        .lock()
+        .map_err(|_| EldError::InitializationError {
+            component: "committed state".to_string(),
+            details: "lock poisoned".to_string(),
+        })?;
+
+    if let Some(cado) = committed_snapshot
+        .envelope
+        .committed_cado_cache
+        .get(path.as_str().as_bytes())
+    {
+        return Ok(Some(cado.clone()));
+    }
+
+    storage.get_cado_by_path(path.clone())
 }
