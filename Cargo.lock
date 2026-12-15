@@ -770,7 +770,12 @@ dependencies = [
 name = "eld-tendermint-node"
 version = "0.0.1"
 dependencies = [
+ "abci-rs",
  "base64 0.22.1",
+ "ed25519-dalek",
+ "eld-abci-app",
+ "eld-app-client",
+ "eld-app-common",
  "eld-tendermint-abci",
  "eld-tendermint-blockchain",
  "eld-tendermint-config",
@@ -786,8 +791,12 @@ dependencies = [
  "eld-tendermint-store",
  "eld-tendermint-types",
  "hex",
+ "prost 0.10.4",
+ "prost 0.13.5",
  "serde",
  "serde_json",
+ "tempfile",
+ "tokio",
  "tungstenite",
 ]
 

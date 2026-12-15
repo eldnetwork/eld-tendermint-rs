@@ -9,6 +9,7 @@ mod connection;
 mod content_wait;
 mod disc_data;
 mod error;
+mod local_app;
 mod node;
 mod reset;
 mod rest;
