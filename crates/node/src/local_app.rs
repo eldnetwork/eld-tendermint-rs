@@ -46,7 +46,8 @@ where
     snapshot: Arc<SnapshotConnection<S>>,
     content: Arc<ContentConnection<C>>,
     /// Fires after the first commit whose block height is greater than zero.
-    /// First-commit signal. Step 5 takes this. The one-block test reads it until then.
+    /// First-commit signal. `start` keeps it for the one-block test.
+    /// `ELD_ABCI_APP=local` gives it to `after_first_commit` and stores nothing here.
     #[allow(dead_code)]
     ready: Mutex<Option<oneshot::Receiver<()>>>,
     runtime: Runtime,
@@ -78,13 +79,45 @@ where
     }
 
     pub(crate) fn from_connections(connections: AbciConnections<S, C>, runtime: Runtime) -> Self {
+        Self::from_parts(
+            connections.consensus,
+            connections.mempool,
+            connections.info,
+            connections.snapshot,
+            connections.content,
+            Some(connections.ready_rx),
+            runtime,
+        )
+    }
+
+    /// Connections whose first-commit receiver was given to `after_first_commit`.
+    pub(crate) fn from_started(
+        consensus: ConsensusConnection<S>,
+        mempool: MempoolConnection<S>,
+        info: InfoConnection<S>,
+        snapshot: SnapshotConnection<S>,
+        content: ContentConnection<C>,
+        runtime: Runtime,
+    ) -> Self {
+        Self::from_parts(consensus, mempool, info, snapshot, content, None, runtime)
+    }
+
+    fn from_parts(
+        consensus: ConsensusConnection<S>,
+        mempool: MempoolConnection<S>,
+        info: InfoConnection<S>,
+        snapshot: SnapshotConnection<S>,
+        content: ContentConnection<C>,
+        ready: Option<oneshot::Receiver<()>>,
+        runtime: Runtime,
+    ) -> Self {
         Self {
-            consensus: Arc::new(connections.consensus),
-            mempool: Arc::new(connections.mempool),
-            info: Arc::new(connections.info),
-            snapshot: Arc::new(connections.snapshot),
-            content: Arc::new(connections.content),
-            ready: Mutex::new(Some(connections.ready_rx)),
+            consensus: Arc::new(consensus),
+            mempool: Arc::new(mempool),
+            info: Arc::new(info),
+            snapshot: Arc::new(snapshot),
+            content: Arc::new(content),
+            ready: Mutex::new(ready),
             runtime,
         }
     }

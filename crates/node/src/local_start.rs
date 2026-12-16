@@ -2,18 +2,23 @@
 //!
 //! Tendermint flags stay `--home` and `--proxy-app`. This module reads the same
 //! app paths `eld-node` already reads. The app database is not placed under the
-//! Tendermint home. Pinboard workers, the indexer, and the Axum server stay out.
+//! Tendermint home. The Axum server stays out.
 
 use std::path::Path;
 use std::sync::{Arc, Mutex, RwLock};
 
+use eld_abci_app::abci_interface::consensus::ConsensusConnection;
+use eld_abci_app::abci_interface::content::ContentConnection;
+use eld_abci_app::abci_interface::info::InfoConnection;
+use eld_abci_app::abci_interface::mempool::MempoolConnection;
+use eld_abci_app::abci_interface::snapshot::SnapshotConnection;
 use eld_abci_app::abci_interface::snapshot::SnapshotManager;
-use eld_abci_app::abci_interface::{
-    AbciConnections, AbciConnectionsContext, build_abci_connections,
-};
+use eld_abci_app::abci_interface::{AbciConnectionsContext, build_abci_connections};
 use eld_abci_app::app_state::AppState;
 use eld_abci_app::capacity::capacity_manager::CapacityManager;
+use eld_abci_app::capacity::on_ready::after_first_commit;
 use eld_abci_app::config::{AppConfig, ConsensusConfig, resolve_db_path};
+use eld_abci_app::indexer::TransactionIndexer;
 use eld_abci_app::node_identity::{
     LocalNodeIdentity, capacity_validator_address_from_wallet,
     resolve_capacity_validator_wallet_name_from_env,
@@ -97,7 +102,14 @@ pub(crate) fn open_local_app(paths: &LocalAppPaths) -> Result<AbciApp, Error> {
     let loaded = load_app_files(paths)?;
     let runtime = Runtime::new().map_err(fail)?;
     let connections = runtime.block_on(assemble(loaded, paths))?;
-    let local = LocalAbciApp::from_connections(connections, runtime);
+    let local = LocalAbciApp::from_started(
+        connections.consensus,
+        connections.mempool,
+        connections.info,
+        connections.snapshot,
+        connections.content,
+        runtime,
+    );
     let app = AbciApp::new_local(Arc::new(local));
     let info = app.info().map_err(fail)?;
     log_abci_handshake(&info);
@@ -108,6 +120,8 @@ struct LoadedApp {
     consensus_config: Arc<Mutex<ConsensusConfig>>,
     protocol: ProtocolHandle,
     storage: Arc<HybridStorage>,
+    rocks: Arc<RocksDBStorage>,
+    indexer: bool,
     cli: Arc<ChainClient>,
     capacity_size_mb: u64,
     capacity_storage_path: String,
@@ -120,7 +134,7 @@ fn load_app_files(paths: &LocalAppPaths) -> Result<LoadedApp, Error> {
     let consensus_config = Arc::new(Mutex::new(consensus));
 
     let rocks = Arc::new(RocksDBStorage::new(Path::new(&paths.db_path)).map_err(fail)?);
-    let storage = Arc::new(HybridStorage::new(rocks));
+    let storage = Arc::new(HybridStorage::new(Arc::clone(&rocks)));
     let protocol = ProtocolHandle::new();
     if AppState::has_persisted_app_state_tip(storage.as_ref()).map_err(fail)? {
         let constants = storage.get_protocol_constants();
@@ -165,6 +179,8 @@ fn load_app_files(paths: &LocalAppPaths) -> Result<LoadedApp, Error> {
         consensus_config,
         protocol,
         storage,
+        rocks,
+        indexer: app_config.node.indexer,
         cli,
         capacity_size_mb,
         capacity_storage_path,
@@ -175,7 +191,7 @@ fn load_app_files(paths: &LocalAppPaths) -> Result<LoadedApp, Error> {
 async fn assemble(
     loaded: LoadedApp,
     paths: &LocalAppPaths,
-) -> Result<AbciConnections<HybridStorage, HybridStorage>, Error> {
+) -> Result<StartedConnections<HybridStorage, HybridStorage>, Error> {
     let wallet = match loaded
         .cli
         .get_wallet_by_name(paths.wallet_name.clone())
@@ -209,7 +225,7 @@ async fn assemble(
             provider_id: address,
             auto_register: true,
             registration_retry_interval_secs: 60,
-            tendermint_rpc_url: loaded.tendermint_rpc_url,
+            tendermint_rpc_url: loaded.tendermint_rpc_url.clone(),
         },
         paths.wallet_name.clone(),
         Arc::clone(&loaded.cli),
@@ -227,25 +243,52 @@ async fn assemble(
         capacity_validator_address: Some(address),
         node_id: None,
     }));
-    // Step 5 starts the prune worker. Until then a prune send has no listener.
+    // Step 6 starts the prune worker. Until then a prune send has no listener.
     let (pinboard_prune_tx, _pinboard_prune_rx) = mpsc::unbounded_channel();
+    let manager = Arc::new(manager);
     let storage = Arc::clone(&loaded.storage);
-    build_abci_connections(AbciConnectionsContext {
+    let built = build_abci_connections(AbciConnectionsContext {
         consensus_config: loaded.consensus_config,
         protocol: loaded.protocol,
         storage: Arc::clone(&storage),
         content_temp_storage: storage,
         snapshot_manager: Arc::new(SnapshotManager::new(loaded.storage)),
         init_data: false,
-        capacity_manager: Arc::new(manager),
+        capacity_manager: Arc::clone(&manager),
         cli: loaded.cli,
-        local_identity,
+        local_identity: Arc::clone(&local_identity),
         committed_state: Arc::new(Mutex::new(AppState::default())),
         current_state: Arc::new(Mutex::new(None)),
         pinboard_prune_tx,
     })
     .await
-    .map_err(fail)
+    .map_err(fail)?;
+
+    let rocks = loaded.rocks;
+    tokio::spawn(after_first_commit(built.ready_rx, manager, local_identity));
+    if loaded.indexer {
+        Arc::new(TransactionIndexer::new(rocks)).start(loaded.tendermint_rpc_url);
+    }
+
+    Ok(StartedConnections {
+        consensus: built.consensus,
+        mempool: built.mempool,
+        info: built.info,
+        snapshot: built.snapshot,
+        content: built.content,
+    })
+}
+
+struct StartedConnections<S, C>
+where
+    S: eld_abci_app::storage::traits::ConsensusConnectionStorage,
+    C: eld_abci_app::abci_interface::content::ContentTempStorage + 'static,
+{
+    consensus: ConsensusConnection<S>,
+    mempool: MempoolConnection<S>,
+    info: InfoConnection<S>,
+    snapshot: SnapshotConnection<S>,
+    content: ContentConnection<C>,
 }
 
 #[cfg(test)]

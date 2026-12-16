@@ -1,6 +1,7 @@
-# Pinned rust:1.86.0-bookworm, the toolchain this repo builds with.
+# Matches rust-toolchain.toml. A mismatch makes cargo download a second
+# toolchain during the image build and write it into the Docker disk.
 # RocksDB is compiled in the node, so the build needs CMake and Clang.
-FROM rust:1.86.0-bookworm AS build
+FROM rust:1.88.0-bookworm AS build
 
 RUN apt-get update \
     && apt-get install -y --no-install-recommends \
