@@ -6,10 +6,8 @@
 //! nested content message here and raw bytes on the app, so [`LocalAbciApp::content`]
 //! encodes that message itself.
 //!
-//! The binary does not call this yet. The socket client in [`crate::app`] stays
-//! the path `eld-tendermint start` uses.
-
-#![allow(dead_code)]
+//! `eld-tendermint start` dials the socket client unless `ELD_ABCI_APP=local`.
+//! [`crate::local_start`] builds this wrapper and [`crate::app::AbciApp`] calls it.
 
 use std::sync::{Arc, Mutex};
 
@@ -48,6 +46,8 @@ where
     snapshot: Arc<SnapshotConnection<S>>,
     content: Arc<ContentConnection<C>>,
     /// Fires after the first commit whose block height is greater than zero.
+    /// First-commit signal. Step 5 takes this. The one-block test reads it until then.
+    #[allow(dead_code)]
     ready: Mutex<Option<oneshot::Receiver<()>>>,
     runtime: Runtime,
 }
@@ -59,9 +59,13 @@ where
 {
     /// Build the connections, then own a runtime that can `block_on` them.
     ///
+    /// The one-block test calls this. `ELD_ABCI_APP=local` uses
+    /// [`Self::from_connections`] after it has loaded config and capacity.
+    ///
     /// # Errors
     ///
     /// Returns the connection builder's error, or a runtime that did not start.
+    #[allow(dead_code)]
     pub(crate) fn start(
         ctx: eld_abci_app::abci_interface::AbciConnectionsContext<S, C>,
     ) -> Result<Self, Error> {
@@ -73,7 +77,7 @@ where
         Ok(Self::from_connections(connections, runtime))
     }
 
-    fn from_connections(connections: AbciConnections<S, C>, runtime: Runtime) -> Self {
+    pub(crate) fn from_connections(connections: AbciConnections<S, C>, runtime: Runtime) -> Self {
         Self {
             consensus: Arc::new(connections.consensus),
             mempool: Arc::new(connections.mempool),
@@ -86,6 +90,9 @@ where
     }
 
     /// Take the first-commit signal. A second call returns `None`.
+    ///
+    /// Step 5 starts the worker that waits on this. The one-block test reads it until then.
+    #[allow(dead_code)]
     pub(crate) fn take_ready(&self) -> Option<oneshot::Receiver<()>> {
         self.ready
             .lock()

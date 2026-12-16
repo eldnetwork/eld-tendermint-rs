@@ -22,7 +22,7 @@ use crate::app::AbciApp;
 use crate::boot_mode::PreparedNode;
 use crate::disc_data::write_restore_marker;
 use crate::error::{Error, fail};
-use crate::node::connect_app;
+use crate::node::open_app;
 use crate::summary_fetch::fetch_verified_summary;
 
 /// Wipe residual chain data, fetch a verified summary, restore the app, install
@@ -84,7 +84,7 @@ pub(crate) fn prepare_restore(home: &Path, proxy_app: Option<&str>) -> Result<Pr
         &[("end_height", end_height.as_str())],
     );
 
-    let app = connect_app(&config.base.proxy_app)?;
+    let app = open_app(&config.base.proxy_app)?;
     send_restore_app_state(&app, &header, &body, genesis.chain_id.as_str())?;
 
     let state = make_summary_state(

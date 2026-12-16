@@ -72,8 +72,7 @@ impl AbciApp {
         }))
     }
 
-    /// In-process connections. Startup does not call this yet.
-    #[allow(dead_code)] // `eld-tendermint start` dials `new_remote` until `--local-app`
+    /// In-process connections. `ELD_ABCI_APP=local` uses this.
     pub(crate) fn new_local(local: Arc<LocalApp>) -> Self {
         Self::from_backend(Backend::Local(local))
     }
@@ -137,7 +136,7 @@ impl AbciApp {
         }
     }
 
-    /// `RestoreAppStateSync` on the snapshot socket from [`crate::node::connect_app`].
+    /// `RestoreAppStateSync` on the snapshot connection opened by [`crate::node::open_app`].
     ///
     /// # Errors
     ///

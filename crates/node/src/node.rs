@@ -34,11 +34,13 @@ use eld_tendermint_state::{
     CommitEvents, IndexTxs, StateStore, TM_CORE_SEMVER, TxIndex, load_or_init_chain,
 };
 use eld_tendermint_store::{BlockStore, RocksDb};
-use eld_tendermint_types::{BLOCK_PROTOCOL, Level, log_line, upper_hex};
+use eld_tendermint_types::{BLOCK_PROTOCOL, Level, log_line};
 
 use crate::app::{AbciApp, info_request};
 use crate::boot_mode::{BootMode, PreparedNode, detect_boot_mode};
 use crate::error::{Error, fail};
+use crate::local_start::{AppSource, open_local_app};
+use crate::log::log_abci_handshake;
 use crate::restore::prepare_restore;
 use crate::rpc::NodeStatus;
 use crate::ws::{CommitPublisher, SubscriptionHub};
@@ -159,7 +161,7 @@ fn prepare_fresh(home: &Path, proxy_app: Option<&str>) -> Result<PreparedNode, E
     };
     let block_store = open_block_store(&config)?;
     let state_store = Arc::new(open_state_store(&config)?);
-    let app = connect_app(&config.base.proxy_app)?;
+    let app = open_app(&config.base.proxy_app)?;
     let state = load_or_init_chain(&state_store, &mut genesis, |request| {
         app.init_chain(request)
     })
@@ -697,7 +699,15 @@ fn open_state_store(config: &Config) -> Result<StateStore<RocksDb>, Error> {
 /// `dialRetryIntervalSeconds`. `mustConnect` is false, so a failed dial retries.
 const DIAL_RETRY_INTERVAL: Duration = Duration::from_secs(3);
 
-pub(crate) fn connect_app(proxy_app: &str) -> Result<AbciApp, Error> {
+/// Read `ELD_ABCI_APP` once and construct the app. `connect_app` only dials.
+pub(crate) fn open_app(proxy_app: &str) -> Result<AbciApp, Error> {
+    match AppSource::from_env(proxy_app)? {
+        AppSource::Proxy(addr) => connect_app(&addr),
+        AppSource::Local(paths) => open_local_app(&paths),
+    }
+}
+
+fn connect_app(proxy_app: &str) -> Result<AbciApp, Error> {
     log_line(
         Level::Info,
         "proxy",
@@ -720,27 +730,7 @@ pub(crate) fn connect_app(proxy_app: &str) -> Result<AbciApp, Error> {
         Ok(info) => info,
         Err(err) => return Err(abci_failed(err)),
     };
-    let app_version = info.app_version.to_string();
-    let last_block_height = info.last_block_height.to_string();
-    log_line(
-        Level::Info,
-        "consensus",
-        "ABCI Handshake",
-        &[
-            ("app_version", app_version.as_str()),
-            ("last_block_height", last_block_height.as_str()),
-        ],
-    );
-    let app_hash = upper_hex(&info.last_block_app_hash);
-    log_line(
-        Level::Info,
-        "consensus",
-        "Completed ABCI Handshake - Tendermint and App are synced",
-        &[
-            ("appHeight", last_block_height.as_str()),
-            ("appHash", app_hash.as_str()),
-        ],
-    );
+    log_abci_handshake(&info);
     Ok(AbciApp::new_remote(
         query, snapshot, mempool, consensus, content,
     ))
