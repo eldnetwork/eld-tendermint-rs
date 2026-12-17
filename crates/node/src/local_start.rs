@@ -24,6 +24,8 @@ use eld_abci_app::node_identity::{
     resolve_capacity_validator_wallet_name_from_env,
 };
 use eld_abci_app::storage::hybrid_storage::HybridStorage;
+use eld_abci_app::storage::pinboard_blob_gc::start_pinboard_blob_gc_worker;
+use eld_abci_app::storage::pinboard_prune::start_pinboard_prune_worker;
 use eld_abci_app::storage::rocksdb::RocksDBStorage;
 use eld_abci_app::storage::traits::ProtocolConstantsStorage;
 use eld_app_client::ChainClient;
@@ -243,8 +245,7 @@ async fn assemble(
         capacity_validator_address: Some(address),
         node_id: None,
     }));
-    // Step 6 starts the prune worker. Until then a prune send has no listener.
-    let (pinboard_prune_tx, _pinboard_prune_rx) = mpsc::unbounded_channel();
+    let (pinboard_prune_tx, pinboard_prune_rx) = mpsc::unbounded_channel();
     let manager = Arc::new(manager);
     let storage = Arc::clone(&loaded.storage);
     let built = build_abci_connections(AbciConnectionsContext {
@@ -265,6 +266,18 @@ async fn assemble(
     .map_err(fail)?;
 
     let rocks = loaded.rocks;
+    start_pinboard_blob_gc_worker(
+        Arc::clone(&rocks),
+        Arc::clone(&built.chain_tip),
+        Arc::clone(&manager),
+    );
+    log_line(
+        Level::Info,
+        "proxy",
+        "Starting pinboard metadata prune worker",
+        &[],
+    );
+    start_pinboard_prune_worker(Arc::clone(&rocks), Arc::clone(&manager), pinboard_prune_rx);
     tokio::spawn(after_first_commit(built.ready_rx, manager, local_identity));
     if loaded.indexer {
         Arc::new(TransactionIndexer::new(rocks)).start(loaded.tendermint_rpc_url);
