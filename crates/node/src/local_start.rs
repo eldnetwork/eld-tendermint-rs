@@ -2,7 +2,7 @@
 //!
 //! Tendermint flags stay `--home` and `--proxy-app`. This module reads the same
 //! app paths `eld-node` already reads. The app database is not placed under the
-//! Tendermint home. The Axum server stays out.
+//! Tendermint home. The Axum server listens on `config.json` `app_port`.
 
 use std::path::Path;
 use std::sync::{Arc, Mutex, RwLock};
@@ -17,7 +17,8 @@ use eld_abci_app::abci_interface::{AbciConnectionsContext, build_abci_connection
 use eld_abci_app::app_state::AppState;
 use eld_abci_app::capacity::capacity_manager::CapacityManager;
 use eld_abci_app::capacity::on_ready::after_first_commit;
-use eld_abci_app::config::{AppConfig, ConsensusConfig, resolve_db_path};
+use eld_abci_app::config::{AppConfig, ConsensusConfig, HttpCorsConfig, resolve_db_path};
+use eld_abci_app::http_server::{ContentServerBindContext, bind_content_server};
 use eld_abci_app::indexer::TransactionIndexer;
 use eld_abci_app::node_identity::{
     LocalNodeIdentity, capacity_validator_address_from_wallet,
@@ -124,6 +125,8 @@ struct LoadedApp {
     storage: Arc<HybridStorage>,
     rocks: Arc<RocksDBStorage>,
     indexer: bool,
+    app_port: String,
+    http_cors: HttpCorsConfig,
     cli: Arc<ChainClient>,
     capacity_size_mb: u64,
     capacity_storage_path: String,
@@ -152,6 +155,8 @@ fn load_app_files(paths: &LocalAppPaths) -> Result<LoadedApp, Error> {
     }
 
     let app_config = AppConfig::from_file(&paths.app_config).map_err(fail)?;
+    let app_port = app_config.client.app_port.clone();
+    let http_cors = app_config.node.http_cors.clone();
     let mut client_config = app_config.client;
     client_config.chain_id = chain_id;
     let (capacity_size_mb, capacity_storage_path) = match (
@@ -183,6 +188,8 @@ fn load_app_files(paths: &LocalAppPaths) -> Result<LoadedApp, Error> {
         storage,
         rocks,
         indexer: app_config.node.indexer,
+        app_port,
+        http_cors,
         cli,
         capacity_size_mb,
         capacity_storage_path,
@@ -245,21 +252,23 @@ async fn assemble(
         capacity_validator_address: Some(address),
         node_id: None,
     }));
+    let committed_state = Arc::new(Mutex::new(AppState::default()));
+    let current_state = Arc::new(Mutex::new(None));
     let (pinboard_prune_tx, pinboard_prune_rx) = mpsc::unbounded_channel();
     let manager = Arc::new(manager);
     let storage = Arc::clone(&loaded.storage);
     let built = build_abci_connections(AbciConnectionsContext {
-        consensus_config: loaded.consensus_config,
-        protocol: loaded.protocol,
+        consensus_config: Arc::clone(&loaded.consensus_config),
+        protocol: loaded.protocol.clone(),
         storage: Arc::clone(&storage),
         content_temp_storage: storage,
-        snapshot_manager: Arc::new(SnapshotManager::new(loaded.storage)),
+        snapshot_manager: Arc::new(SnapshotManager::new(Arc::clone(&loaded.storage))),
         init_data: false,
         capacity_manager: Arc::clone(&manager),
-        cli: loaded.cli,
+        cli: Arc::clone(&loaded.cli),
         local_identity: Arc::clone(&local_identity),
-        committed_state: Arc::new(Mutex::new(AppState::default())),
-        current_state: Arc::new(Mutex::new(None)),
+        committed_state: Arc::clone(&committed_state),
+        current_state: Arc::clone(&current_state),
         pinboard_prune_tx,
     })
     .await
@@ -278,10 +287,47 @@ async fn assemble(
         &[],
     );
     start_pinboard_prune_worker(Arc::clone(&rocks), Arc::clone(&manager), pinboard_prune_rx);
+    let indexer = if loaded.indexer {
+        let indexer = Arc::new(TransactionIndexer::new(Arc::clone(&rocks)));
+        indexer.clone().start(loaded.tendermint_rpc_url);
+        Some(indexer)
+    } else {
+        None
+    };
+    let app_port = loaded.app_port.clone();
+    let serve = bind_content_server(ContentServerBindContext {
+        rocks_db_storage: rocks,
+        consensus_config: loaded.consensus_config,
+        protocol: loaded.protocol,
+        transaction_indexer: indexer,
+        cli: loaded.cli,
+        capacity_manager: Arc::clone(&manager),
+        local_identity: Arc::clone(&local_identity),
+        committed_state,
+        current_state,
+        app_port: app_port.clone(),
+        http_cors: loaded.http_cors,
+    })
+    .await
+    .map_err(fail)?;
+    log_line(
+        Level::Info,
+        "proxy",
+        "Content server listening",
+        &[("app_port", app_port.as_str())],
+    );
+    tokio::spawn(async move {
+        if let Err(err) = serve.await {
+            let message = err.to_string();
+            log_line(
+                Level::Error,
+                "proxy",
+                "Content server stopped",
+                &[("error", message.as_str())],
+            );
+        }
+    });
     tokio::spawn(after_first_commit(built.ready_rx, manager, local_identity));
-    if loaded.indexer {
-        Arc::new(TransactionIndexer::new(rocks)).start(loaded.tendermint_rpc_url);
-    }
 
     Ok(StartedConnections {
         consensus: built.consensus,
@@ -330,6 +376,13 @@ mod tests {
         let db_path = app_dir.path().join("rocksdb");
         let capacity_path = app_dir.path().join("capacity");
         fs::create_dir_all(&capacity_path).expect("capacity dir");
+        let app_listener = std::net::TcpListener::bind("127.0.0.1:0").expect("free app port");
+        let app_port = app_listener
+            .local_addr()
+            .expect("app port")
+            .port()
+            .to_string();
+        drop(app_listener);
 
         let consensus_path = app_dir.path().join("consensus_config.json");
         fs::write(
@@ -350,7 +403,7 @@ mod tests {
             "faucet_host": "127.0.0.1",
             "faucet_port": "8080",
             "faucet_end_point": "/faucet/request",
-            "app_port": "9001",
+            "app_port": app_port,
             "chain_id": "test-chain",
             "capacity_size_mb": 1,
             "capacity_storage_path": capacity_path,
