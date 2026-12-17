@@ -1,8 +1,8 @@
-//! In-process app startup when `ELD_ABCI_APP=local`.
+//! In-process app startup.
 //!
-//! Tendermint flags stay `--home` and `--proxy-app`. This module reads the same
-//! app paths `eld-node` already reads. The app database is not placed under the
-//! Tendermint home. The Axum server listens on `config.json` `app_port`.
+//! `eld-tendermint start` takes `--home`. This module reads the same app paths
+//! `eld-node` already reads. The app database is not placed under the Tendermint
+//! home. The Axum server listens on `config.json` `app_port`.
 
 use std::path::Path;
 use std::sync::{Arc, Mutex, RwLock};
@@ -40,34 +40,6 @@ use crate::app::AbciApp;
 use crate::error::{Error, fail};
 use crate::local_app::LocalAbciApp;
 use crate::log::log_abci_handshake;
-
-/// `local` runs the app in this process. `proxy` or unset dials `proxy_app`.
-pub(crate) const ELD_ABCI_APP_ENV: &str = "ELD_ABCI_APP";
-
-/// Where this process gets its ABCI app. Chosen once at startup.
-pub(crate) enum AppSource {
-    /// Dial `proxy_app`.
-    Proxy(String),
-    /// In-process connections. Paths are the ones `eld-node` already opens.
-    Local(LocalAppPaths),
-}
-
-impl AppSource {
-    /// `ELD_ABCI_APP=local` is the in-process app. Unset or `proxy` dials `proxy_app`.
-    pub(crate) fn from_env(proxy_app: &str) -> Result<Self, Error> {
-        match std::env::var(ELD_ABCI_APP_ENV) {
-            Err(std::env::VarError::NotPresent) => Ok(Self::Proxy(proxy_app.to_owned())),
-            Err(err) => Err(fail(err)),
-            Ok(value) => match value.trim() {
-                "local" => Ok(Self::Local(LocalAppPaths::from_env()?)),
-                "proxy" => Ok(Self::Proxy(proxy_app.to_owned())),
-                other => Err(Error::new(format!(
-                    "{ELD_ABCI_APP_ENV} must be local or proxy, got {other}"
-                ))),
-            },
-        }
-    }
-}
 
 /// Files the in-process app opens. Same paths `eld-node` opens.
 pub(crate) struct LocalAppPaths {

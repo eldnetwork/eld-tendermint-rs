@@ -1,4 +1,4 @@
-//! ABCI app the node calls: five sockets, or the in-process connections.
+//! ABCI app the node calls in-process.
 //!
 //! `waiter`, `content_waiter`, and the begin-block height stay here. A local call
 //! that only forwarded the ABCI request would drop `broadcast_tx_commit`.
@@ -6,7 +6,6 @@
 use std::sync::{Arc, Mutex, MutexGuard};
 
 use eld_abci_app::storage::hybrid_storage::HybridStorage;
-use eld_tendermint_abci::SocketClient;
 use eld_tendermint_consensus::SummaryQuery;
 use eld_tendermint_crypto::sum;
 use eld_tendermint_proto::abci::{
@@ -26,61 +25,27 @@ use crate::wait::{DeliveredTx, TxWaiter};
 /// In-process app. Both connections use the `HybridStorage` `eld-node` opens.
 type LocalApp = LocalAbciApp<HybridStorage, HybridStorage>;
 
-struct SharedSockets {
-    query: Mutex<SocketClient>,
-    mempool: Mutex<SocketClient>,
-    consensus: Mutex<SocketClient>,
-    content: Mutex<SocketClient>,
-    /// Snapshot connection. First request during restore is `RestoreAppState`.
-    snapshot: Mutex<SocketClient>,
-}
-
-enum Backend {
-    Remote(SharedSockets),
-    Local(Arc<LocalApp>),
-}
-
 struct Shared {
-    backend: Backend,
+    local: Arc<LocalApp>,
     waiter: Arc<TxWaiter>,
     content_waiter: Arc<ContentWaiter>,
     /// Height from the latest `BeginBlock` header. `DeliverTx` reports this height.
     height: Mutex<i64>,
 }
 
-/// Query, mempool, consensus, and content sockets. Consensus and the mempool each hold a clone.
+/// In-process query, mempool, consensus, and content connections.
+/// Consensus and the mempool each hold a clone.
 #[derive(Clone)]
 pub struct AbciApp {
     shared: Arc<Shared>,
 }
 
 impl AbciApp {
-    /// Socket clients. This is the path `eld-tendermint start` dials.
-    pub(crate) fn new_remote(
-        query: SocketClient,
-        snapshot: SocketClient,
-        mempool: SocketClient,
-        consensus: SocketClient,
-        content: SocketClient,
-    ) -> Self {
-        Self::from_backend(Backend::Remote(SharedSockets {
-            query: Mutex::new(query),
-            snapshot: Mutex::new(snapshot),
-            mempool: Mutex::new(mempool),
-            consensus: Mutex::new(consensus),
-            content: Mutex::new(content),
-        }))
-    }
-
-    /// In-process connections. `ELD_ABCI_APP=local` uses this.
+    /// In-process connections. `eld-tendermint start` uses this.
     pub(crate) fn new_local(local: Arc<LocalApp>) -> Self {
-        Self::from_backend(Backend::Local(local))
-    }
-
-    fn from_backend(backend: Backend) -> Self {
         Self {
             shared: Arc::new(Shared {
-                backend,
+                local,
                 waiter: Arc::new(TxWaiter::new()),
                 content_waiter: Arc::new(ContentWaiter::new()),
                 height: Mutex::new(0),
@@ -100,55 +65,49 @@ impl AbciApp {
         &self,
         request: RequestInitChain,
     ) -> Result<ResponseInitChain, StateError> {
-        match &self.shared.backend {
-            Backend::Remote(sockets) => lock(&sockets.consensus)
-                .init_chain(request)
-                .map_err(abci_err),
-            Backend::Local(local) => local.init_chain(request).map_err(local_state_err),
-        }
+        self.shared
+            .local
+            .init_chain(request)
+            .map_err(local_state_err)
     }
 
-    /// `QuerySync`. Height `0` is passed through; the app treats it as latest.
+    /// `Query`. Height `0` is passed through; the app treats it as latest.
     ///
     /// # Errors
     ///
-    /// Returns the socket error. The RPC layer turns that into an internal error.
+    /// Returns the in-process call error. The RPC layer turns that into an internal error.
     pub(crate) fn query(
         &self,
         request: RequestQuery,
     ) -> Result<ResponseQuery, eld_tendermint_abci::Error> {
-        match &self.shared.backend {
-            Backend::Remote(sockets) => lock(&sockets.query).query(request),
-            Backend::Local(local) => local.query(request).map_err(local_abci_err),
-        }
+        self.shared.local.query(request).map_err(local_abci_err)
     }
 
-    /// `InfoSync` on the query socket. Same connection Go uses for `ABCIInfo`.
+    /// `Info`. Same request Go sends for `ABCIInfo`.
     ///
     /// # Errors
     ///
-    /// Returns the socket error. The RPC layer turns that into an internal error.
+    /// Returns the in-process call error. The RPC layer turns that into an internal error.
     pub(crate) fn info(&self) -> Result<ResponseInfo, eld_tendermint_abci::Error> {
-        let request = info_request();
-        match &self.shared.backend {
-            Backend::Remote(sockets) => lock(&sockets.query).info(request),
-            Backend::Local(local) => local.info(request).map_err(local_abci_err),
-        }
+        self.shared
+            .local
+            .info(info_request())
+            .map_err(local_abci_err)
     }
 
-    /// `RestoreAppStateSync` on the snapshot connection opened by [`crate::node::open_app`].
+    /// `RestoreAppState` on the snapshot connection opened by [`crate::node::open_app`].
     ///
     /// # Errors
     ///
-    /// Returns the socket error from the ABCI client.
+    /// Returns the in-process call error.
     pub(crate) fn restore_app_state(
         &self,
         request: RequestRestoreAppState,
     ) -> Result<ResponseRestoreAppState, eld_tendermint_abci::Error> {
-        match &self.shared.backend {
-            Backend::Remote(sockets) => lock(&sockets.snapshot).restore_app_state(request),
-            Backend::Local(local) => local.restore_app_state(request).map_err(local_abci_err),
-        }
+        self.shared
+            .local
+            .restore_app_state(request)
+            .map_err(local_abci_err)
     }
 }
 
@@ -187,22 +146,12 @@ pub(crate) fn info_request() -> RequestInfo {
 
 impl eld_tendermint_mempool::App for AbciApp {
     fn check_tx(&mut self, request: RequestCheckTx) -> ResponseCheckTx {
-        match &self.shared.backend {
-            Backend::Remote(sockets) => match lock(&sockets.mempool).check_tx(request) {
-                Ok(response) => response,
-                Err(err) => ResponseCheckTx {
-                    code: 1,
-                    log: err.to_string(),
-                    ..ResponseCheckTx::default()
-                },
-            },
-            Backend::Local(local) => match local.check_tx(request) {
-                Ok(response) => response,
-                Err(err) => ResponseCheckTx {
-                    code: 1,
-                    log: err.to_string(),
-                    ..ResponseCheckTx::default()
-                },
+        match self.shared.local.check_tx(request) {
+            Ok(response) => response,
+            Err(err) => ResponseCheckTx {
+                code: 1,
+                log: err.to_string(),
+                ..ResponseCheckTx::default()
             },
         }
     }
@@ -326,17 +275,10 @@ fn forward_content(
     sum: ContentSum,
 ) -> Result<Option<ContentSum>, eld_tendermint_content::Error> {
     let message = eld_tendermint_proto::content::Message { sum: Some(sum) };
-    match &app.shared.backend {
-        Backend::Remote(sockets) => {
-            let response = lock(&sockets.content)
-                .content_call(peer_id, message)
-                .map_err(|err| content_rejected(err.to_string()))?;
-            Ok(response.message.and_then(|message| message.sum))
-        }
-        Backend::Local(local) => local
-            .content(peer_id, message)
-            .map_err(|err| content_rejected(err.to_string())),
-    }
+    app.shared
+        .local
+        .content(peer_id, message)
+        .map_err(|err| content_rejected(err.to_string()))
 }
 
 fn content_rejected(reason: impl Into<String>) -> eld_tendermint_content::Error {
@@ -353,22 +295,19 @@ impl eld_tendermint_state::App for AbciApp {
         if let Some(header) = &request.header {
             *lock_height(&self.shared.height) = header.height;
         }
-        match &self.shared.backend {
-            Backend::Remote(sockets) => lock(&sockets.consensus)
-                .begin_block(request)
-                .map_err(abci_err),
-            Backend::Local(local) => local.begin_block(request).map_err(local_state_err),
-        }
+        self.shared
+            .local
+            .begin_block(request)
+            .map_err(local_state_err)
     }
 
     fn deliver_tx(&mut self, request: RequestDeliverTx) -> Result<ResponseDeliverTx, StateError> {
         let hash = sum(request.tx.as_ref());
-        let response = match &self.shared.backend {
-            Backend::Remote(sockets) => lock(&sockets.consensus)
-                .deliver_tx(request)
-                .map_err(abci_err)?,
-            Backend::Local(local) => local.deliver_tx(request).map_err(local_state_err)?,
-        };
+        let response = self
+            .shared
+            .local
+            .deliver_tx(request)
+            .map_err(local_state_err)?;
         let height = *lock_height(&self.shared.height);
         self.shared.waiter.notify(
             hash,
@@ -381,24 +320,15 @@ impl eld_tendermint_state::App for AbciApp {
     }
 
     fn end_block(&mut self, request: RequestEndBlock) -> Result<ResponseEndBlock, StateError> {
-        match &self.shared.backend {
-            Backend::Remote(sockets) => lock(&sockets.consensus)
-                .end_block(request)
-                .map_err(abci_err),
-            Backend::Local(local) => local.end_block(request).map_err(local_state_err),
-        }
+        self.shared
+            .local
+            .end_block(request)
+            .map_err(local_state_err)
     }
 
     fn commit(&mut self) -> Result<ResponseCommit, StateError> {
-        match &self.shared.backend {
-            Backend::Remote(sockets) => lock(&sockets.consensus).commit().map_err(abci_err),
-            Backend::Local(local) => local.commit().map_err(local_state_err),
-        }
+        self.shared.local.commit().map_err(local_state_err)
     }
-}
-
-fn abci_err(err: eld_tendermint_abci::Error) -> StateError {
-    StateError::Abci(err.to_string())
 }
 
 fn local_state_err(err: crate::error::Error) -> StateError {
@@ -407,10 +337,6 @@ fn local_state_err(err: crate::error::Error) -> StateError {
 
 fn local_abci_err(err: crate::error::Error) -> eld_tendermint_abci::Error {
     eld_tendermint_abci::Error::Exception(err.to_string())
-}
-
-fn lock(client: &Mutex<SocketClient>) -> MutexGuard<'_, SocketClient> {
-    client.lock().unwrap_or_else(|err| err.into_inner())
 }
 
 fn lock_height(height: &Mutex<i64>) -> MutexGuard<'_, i64> {

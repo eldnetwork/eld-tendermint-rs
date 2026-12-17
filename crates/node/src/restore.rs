@@ -32,13 +32,10 @@ use crate::summary_fetch::fetch_verified_summary;
 ///
 /// Returns an error when wipe, fetch, ABCI restore, or state install fails.
 /// The restore marker is left in place so the next start retries.
-pub(crate) fn prepare_restore(home: &Path, proxy_app: Option<&str>) -> Result<PreparedNode, Error> {
+pub(crate) fn prepare_restore(home: &Path) -> Result<PreparedNode, Error> {
     log_line(Level::Info, "main", "restore path entered", &[]);
     write_restore_marker(home)?;
-    let mut config = load_home(home).map_err(fail)?;
-    if let Some(proxy_app) = proxy_app {
-        config.base.proxy_app = proxy_app.to_owned();
-    }
+    let config = load_home(home).map_err(fail)?;
     let state_path = config.priv_validator_state_file();
     let saved_state = read_if_file(&state_path)?;
     crate::reset::unsafe_reset_all(home, true)?;
@@ -84,7 +81,7 @@ pub(crate) fn prepare_restore(home: &Path, proxy_app: Option<&str>) -> Result<Pr
         &[("end_height", end_height.as_str())],
     );
 
-    let app = open_app(&config.base.proxy_app)?;
+    let app = open_app()?;
     send_restore_app_state(&app, &header, &body, genesis.chain_id.as_str())?;
 
     let state = make_summary_state(
@@ -306,7 +303,7 @@ mod tests {
         let genesis = home.0.join("config/genesis.json");
 
         let buf = Capture::start();
-        let message = match prepare_restore(&home.0, None) {
+        let message = match prepare_restore(&home.0) {
             Ok(_) => panic!("expected restore to fail without peers"),
             Err(err) => err.to_string(),
         };

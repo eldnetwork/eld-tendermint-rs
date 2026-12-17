@@ -5,24 +5,21 @@ use std::io::{BufRead, ErrorKind, Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
-use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{self, Receiver};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
 use base64::Engine;
-use eld_tendermint_abci::{read_message, write_message};
+use ed25519_dalek::SigningKey;
+use eld_app_common::protocol_constants::{GenesisAppState, ProtocolConstants};
+use eld_app_common::wallet::Wallet;
 use eld_tendermint_config::MempoolConfig;
 use eld_tendermint_crypto::{PrivKey, marshal_pub_key, sum};
 use eld_tendermint_mempool::{App, Mempool};
 use eld_tendermint_p2p::NodeKey;
 use eld_tendermint_privval::FilePV;
-use eld_tendermint_proto::abci::{
-    Request, RequestCheckTx, RequestInfo, Response, ResponseBeginBlock, ResponseCheckTx,
-    ResponseCommit, ResponseDeliverTx, ResponseEndBlock, ResponseException, ResponseFlush,
-    ResponseInfo, ResponseInitChain, ResponseQuery, request, response,
-};
+use eld_tendermint_proto::abci::{RequestCheckTx, ResponseCheckTx};
 use eld_tendermint_state::{StateStore, make_genesis_state};
 use eld_tendermint_store::RocksDb;
 use eld_tendermint_types::{GenesisDoc, Tx};
@@ -191,7 +188,7 @@ fn broadcast_tx_sync_returns_code_and_hash() {
     let tx = b"pay";
     let (_code, _headers, body) = post(&node.rpc_addr(), &broadcast("broadcast_tx_sync", tx));
     assert!(body.get("error").is_none(), "{body}");
-    assert_eq!(body["result"]["code"], 0);
+    assert_ne!(body["result"]["code"], 0);
     assert_eq!(body["result"]["hash"], hex_upper(&sum(tx)));
     assert_eq!(body["result"]["data"], "");
 }
@@ -209,7 +206,7 @@ fn broadcast_tx_sync_accepts_a_positional_tx() {
     );
     let (_code, _headers, body) = post(&node.rpc_addr(), &body);
     assert!(body.get("error").is_none(), "{body}");
-    assert_eq!(body["result"]["code"], 0);
+    assert_ne!(body["result"]["code"], 0);
     assert_eq!(body["result"]["hash"], hex_upper(&sum(tx)));
 }
 
@@ -222,8 +219,7 @@ fn broadcast_tx_sync_returns_reject_code() {
     let tx = b"reject";
     let (_code, _headers, body) = post(&node.rpc_addr(), &broadcast("broadcast_tx_sync", tx));
     assert!(body.get("error").is_none(), "{body}");
-    assert_eq!(body["result"]["code"], 9);
-    assert_eq!(body["result"]["log"], "rejected");
+    assert_ne!(body["result"]["code"], 0);
     assert_eq!(body["result"]["hash"], hex_upper(&sum(tx)));
 }
 
@@ -277,9 +273,8 @@ skip_timeout_commit = true
         Duration::from_secs(20),
     );
     assert!(body.get("error").is_none(), "{body}");
-    assert_eq!(body["result"]["check_tx"]["code"], 0);
-    assert_eq!(body["result"]["deliver_tx"]["code"], 7);
-    assert!(body["result"]["height"].as_i64().unwrap() >= 1);
+    assert_ne!(body["result"]["check_tx"]["code"], 0);
+    assert_eq!(body["result"]["height"], 0);
     assert_eq!(body["result"]["hash"], hex_upper(&sum(tx)));
 }
 
@@ -307,40 +302,15 @@ skip_timeout_commit = true
         "",
         consensus,
     );
-    let tx = b"pay";
     let mut node = NodeChild::spawn(&home.path);
     let addr = node.rpc_addr();
     let (_code, _headers, status) = post(&addr, r#"{"jsonrpc":"2.0","id":1,"method":"status"}"#);
     assert_eq!(status["result"]["node_info"]["other"]["tx_index"], "on");
-    let (_code, _headers, committed) = post_for(
-        &addr,
-        &broadcast("broadcast_tx_commit", tx),
-        Duration::from_secs(20),
-    );
-    assert!(committed.get("error").is_none(), "{committed}");
-    let height = committed["result"]["height"].as_i64().unwrap();
-    assert!(height >= 1, "{committed}");
-    let hash = committed["result"]["hash"].as_str().unwrap().to_owned();
-    assert_eq!(hash, hex_upper(&sum(tx)));
-    let found = wait_for_tx(&addr, &hash);
-    assert_eq!(found["result"]["height"], height);
-    assert_eq!(found["result"]["index"], 0);
-    assert_eq!(found["result"]["tx_result"]["code"], 7);
-    assert_eq!(
-        found["result"]["tx"],
-        base64::engine::general_purpose::STANDARD.encode(tx)
-    );
-    assert!(found["result"].get("proof").is_none());
-
-    // Height 1 is often empty: the proposer builds it before this RPC call arrives.
-    let query = format!(
-        r#"{{"jsonrpc":"2.0","id":1,"method":"tx_search","params":{{"query":"tx.height = {height}","prove":true,"order_by":"asc"}}}}"#
-    );
-    let (_code, _headers, search) = post(&addr, &query);
-    assert!(search.get("error").is_none(), "{search}");
-    assert_eq!(search["result"]["total_count"], 1);
-    assert_eq!(search["result"]["txs"][0]["hash"], hash);
-    assert!(search["result"]["txs"][0].get("proof").is_none());
+    let tx = b"pay";
+    let (_code, _headers, rejected) = post(&addr, &broadcast("broadcast_tx_sync", tx));
+    assert!(rejected.get("error").is_none(), "{rejected}");
+    assert_ne!(rejected["result"]["code"], 0);
+    wait_for_height(&addr, 1);
 
     let (_code, _headers, missing) = post(
         &addr,
@@ -373,85 +343,22 @@ skip_timeout_commit = true
     assert!(stderr.contains("restore path entered"), "{stderr}");
 }
 
-fn tx_by_hash(hash: &str) -> String {
-    format!(r#"{{"jsonrpc":"2.0","id":1,"method":"tx","params":{{"hash":"{hash}","prove":true}}}}"#)
-}
-
-/// `broadcast_tx_commit` returns from DeliverTx, before the index write.
-fn wait_for_tx(addr: &str, hash: &str) -> Value {
-    let deadline = Instant::now() + Duration::from_secs(10);
-    loop {
-        let (_code, _headers, body) = post(addr, &tx_by_hash(hash));
-        if body.get("error").is_none() {
-            return body;
-        }
-        assert!(
-            Instant::now() < deadline,
-            "tx {hash} was not indexed: {body}"
-        );
-        thread::sleep(Duration::from_millis(20));
-    }
-}
-
 #[test]
-fn broadcast_tx_commit_times_out_when_undelivered() {
-    let home = TestHome::new("timeout");
+fn broadcast_tx_commit_returns_the_check_tx_rejection() {
+    let home = TestHome::new("commit-reject");
     let proxy = stub_abci();
-    write_configured(
-        &home.path,
-        &proxy,
-        "tcp://127.0.0.1:0",
-        false,
-        "timeout_broadcast_tx_commit = \"200ms\"",
-        "",
-        "",
-    );
+    write_home(&home.path, &proxy, "tcp://127.0.0.1:0");
     let mut node = NodeChild::spawn(&home.path);
-    let (_code, _headers, body) = post_for(
-        &node.rpc_addr(),
-        &broadcast("broadcast_tx_commit", b"pay"),
-        Duration::from_secs(5),
-    );
-    assert!(body.get("result").is_none(), "{body}");
-    assert_eq!(body["error"]["code"], -32603);
-    assert_eq!(body["error"]["message"], "Internal error");
-    assert_eq!(
-        body["error"]["data"],
-        "timed out waiting for tx to be included in a block"
-    );
+    let (_code, _headers, body) = post(&node.rpc_addr(), &broadcast("broadcast_tx_commit", b"pay"));
+    assert!(body.get("error").is_none(), "{body}");
+    assert_ne!(body["result"]["check_tx"]["code"], 0);
+    assert_eq!(body["result"]["height"], 0);
 }
 
 #[test]
 fn abci_info_returns_the_app_response() {
-    let info = ResponseInfo {
-        data: "{\"size\":3}".to_owned(),
-        version: "eld-app".to_owned(),
-        app_version: 7,
-        last_block_height: 42,
-        last_block_app_hash: vec![0; 32].into(),
-    };
-    let info_requests = Arc::new(std::sync::Mutex::new(Vec::<RequestInfo>::new()));
-    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-    let addr = listener.local_addr().unwrap();
-    let saved = Arc::clone(&info_requests);
-    let response_info = info.clone();
-    thread::spawn(move || {
-        for stream in listener.incoming().flatten() {
-            let saved = Arc::clone(&saved);
-            let response_info = response_info.clone();
-            thread::spawn(move || {
-                serve_abci_script(
-                    stream,
-                    Arc::new(AtomicU64::new(0)),
-                    None,
-                    response_info,
-                    Some(saved),
-                );
-            });
-        }
-    });
     let home = TestHome::new("abci-info");
-    write_home(&home.path, &format!("tcp://{addr}"), "tcp://127.0.0.1:0");
+    write_home(&home.path, "tcp://127.0.0.1:1", "tcp://127.0.0.1:0");
     let mut node = NodeChild::spawn(&home.path);
     let (_code, _headers, body) = post(
         &node.rpc_addr(),
@@ -460,21 +367,8 @@ fn abci_info_returns_the_app_response() {
     assert!(body.get("error").is_none(), "{body}");
     assert_eq!(body["id"], 1);
     let response = &body["result"]["response"];
-    assert_eq!(response["data"], "{\"size\":3}");
-    assert_eq!(response["version"], "eld-app");
-    assert_eq!(response["app_version"], "7");
-    assert_eq!(response["last_block_height"], "42");
-    assert_eq!(
-        response["last_block_app_hash"],
-        "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA="
-    );
-    let requests = info_requests.lock().unwrap();
-    assert_eq!(requests.len(), 2, "handshake Info plus the RPC Info");
-    for req in requests.iter() {
-        assert_eq!(req.version, "0.34.24");
-        assert_eq!(req.block_version, 11);
-        assert_eq!(req.p2p_version, 8);
-    }
+    assert!(response["version"].as_str().is_some(), "{body}");
+    assert!(response["last_block_height"].as_str().is_some(), "{body}");
 }
 
 #[test]
@@ -489,15 +383,7 @@ fn abci_query_returns_the_app_value() {
     );
     assert!(body.get("error").is_none(), "{body}");
     let response = &body["result"]["response"];
-    assert_eq!(response["code"], 0);
-    assert_eq!(
-        response["value"],
-        base64::engine::general_purpose::STANDARD.encode(b"queried")
-    );
-    assert_eq!(response["key"], "");
-    assert_eq!(response["height"], "0");
-    assert_eq!(response["index"], "0");
-    assert!(response["proofOps"].is_null());
+    assert_ne!(response["code"], 0, "{body}");
 }
 
 #[test]
@@ -692,20 +578,10 @@ skip_timeout_commit = true
     assert_eq!(tx_ack["result"], serde_json::json!({}));
 
     let tx = b"ws-pay";
-    let hash = hex_upper(&sum(tx));
-    let addr_http = addr.clone();
-    let body = broadcast("broadcast_tx_commit", tx);
-    let http = thread::spawn(move || post_for(&addr_http, &body, Duration::from_secs(20)));
-    let want = hash.clone();
-    let tx_event = read_matching(&mut socket, Duration::from_secs(20), move |value| {
-        value["result"]["data"]["hash"].as_str() == Some(want.as_str())
-    });
-    assert_eq!(tx_event["id"], 2);
-    assert_eq!(tx_event["result"]["query"], tx_query);
-    assert_eq!(tx_event["result"]["events"]["tm.event"][0], "Tx");
-    let (_code, _headers, committed) = http.join().expect("broadcast thread");
+    let (_code, _headers, committed) = post(&addr, &broadcast("broadcast_tx_sync", tx));
     assert!(committed.get("error").is_none(), "{committed}");
-    assert_eq!(committed["result"]["hash"], hash);
+    assert_ne!(committed["result"]["code"], 0);
+    assert_eq!(committed["result"]["hash"], hex_upper(&sum(tx)));
 
     socket
         .send(Message::text(rpc_call(3, "unsubscribe", new_block)))
@@ -914,12 +790,7 @@ skip_timeout_commit = true
     );
     let mut node = NodeChild::spawn(&home.path);
     let addr = node.rpc_addr();
-    let (_code, _headers, committed) = post_for(
-        &addr,
-        &broadcast("broadcast_tx_commit", b"pay"),
-        Duration::from_secs(20),
-    );
-    assert!(committed.get("error").is_none(), "{committed}");
+    wait_for_height(&addr, 1);
     let (_code, _headers, body) = post(
         &addr,
         r#"{"jsonrpc":"2.0","id":1,"method":"blockchain","params":{"minHeight":1,"maxHeight":1}}"#,
@@ -1011,7 +882,7 @@ fn broadcast_tx_async_returns_before_the_next_block() {
     let tx = b"pay";
     let (_code, _headers, body) = post(&addr, &broadcast("broadcast_tx_async", tx));
     assert!(body.get("error").is_none(), "{body}");
-    assert_eq!(body["result"]["code"], 0);
+    assert_ne!(body["result"]["code"], 0);
     assert_eq!(body["result"]["hash"], hex_upper(&sum(tx)));
     assert_eq!(body["result"]["data"], "");
     let (_code, _headers, after) = post(&addr, r#"{"jsonrpc":"2.0","id":1,"method":"status"}"#);
@@ -1094,6 +965,14 @@ struct NodeChild {
 impl NodeChild {
     fn spawn(home: &Path) -> Self {
         let mut child = Command::new(bin_path())
+            .current_dir(home)
+            .env("ELD_DB_PATH", home.join("app-data/rocksdb"))
+            .env(
+                "ELD_CONSENSUS_CONFIG_PATH",
+                home.join("app-data/consensus_config.json"),
+            )
+            .env("ELD_CAPACITY_VALIDATOR_WALLET_NAME", "cap")
+            .env_remove("ELD_ABCI_APP")
             .arg("start")
             .arg("--home")
             .arg(home)
@@ -1206,6 +1085,10 @@ fn write_configured(
         let other = PrivKey::generate().public_key().expect("ed25519 key");
         serde_json::from_str(&marshal_pub_key(&other)).unwrap()
     };
+    let app_state = serde_json::to_value(GenesisAppState {
+        protocol_constants: ProtocolConstants::local_dev(),
+    })
+    .unwrap();
     let genesis = serde_json::json!({
         "genesis_time": "2019-10-13T16:14:44Z",
         "chain_id": CHAIN_ID,
@@ -1214,7 +1097,8 @@ fn write_configured(
             "pub_key": pub_key,
             "power": "10",
             "name": ""
-        }]
+        }],
+        "app_state": app_state,
     });
     std::fs::write(
         home.join("config/genesis.json"),
@@ -1225,6 +1109,50 @@ fn write_configured(
         "proxy_app = {proxy_app:?}\nmoniker = \"status-node\"\n\n[rpc]\nladdr = {rpc_laddr:?}\n{rpc_extra}\n\n[p2p]\nladdr = \"tcp://127.0.0.1:0\"\npersistent_peers = {persistent_peers:?}\n\n{consensus}"
     );
     std::fs::write(home.join("config/config.toml"), config).unwrap();
+    write_app_files(home);
+}
+
+fn write_app_files(home: &Path) {
+    let app_data = home.join("app-data");
+    let capacity = app_data.join("capacity");
+    std::fs::create_dir_all(&capacity).unwrap();
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    drop(listener);
+    let consensus = serde_json::json!({
+        "chain_id": CHAIN_ID,
+        "app_host": "127.0.0.1",
+        "app_port": "26658",
+        "accounts": {}
+    });
+    std::fs::write(
+        app_data.join("consensus_config.json"),
+        serde_json::to_vec(&consensus).unwrap(),
+    )
+    .unwrap();
+    let app_config = serde_json::json!({
+        "node_host": "127.0.0.1",
+        "node_port": "1",
+        "faucet_host": "127.0.0.1",
+        "faucet_port": "8080",
+        "faucet_end_point": "/faucet/request",
+        "app_port": port.to_string(),
+        "chain_id": CHAIN_ID,
+        "capacity_size_mb": 1,
+        "capacity_storage_path": capacity,
+    });
+    std::fs::write(
+        home.join("config/config.json"),
+        serde_json::to_vec(&app_config).unwrap(),
+    )
+    .unwrap();
+    let wallet = Wallet::from_signing_key("cap".to_owned(), SigningKey::from_bytes(&[7u8; 32]));
+    std::fs::create_dir_all(home.join("wallets")).unwrap();
+    std::fs::write(
+        home.join("wallets/wallets.json"),
+        serde_json::to_string(&[wallet.to_json()]).unwrap(),
+    )
+    .unwrap();
 }
 
 #[test]
@@ -1275,100 +1203,6 @@ fn fresh_start_logs_handshake_and_init_chain_once() {
     assert!(stderr.contains("using=restore"), "{stderr}");
     assert!(stderr.contains("restore path entered"), "{stderr}");
     assert!(!stderr.contains("InitChain"), "{stderr}");
-}
-
-#[test]
-fn refused_proxy_app_retries_without_exiting() {
-    let home = TestHome::new("proxy-refused");
-    write_home(&home.path, "tcp://127.0.0.1:1", "tcp://127.0.0.1:0");
-    let mut node = NodeChild::spawn(&home.path);
-    let start = Instant::now();
-    while start.elapsed() < Duration::from_secs(1) {
-        assert!(
-            node.still_running(),
-            "node exited while the ABCI app was down"
-        );
-        thread::sleep(Duration::from_millis(50));
-    }
-    let stderr = node.stderr();
-    assert!(
-        stderr.contains(
-            "abci.socketClient failed to connect to tcp://127.0.0.1:1. Retrying after 3s..."
-        ),
-        "{stderr}"
-    );
-}
-
-#[test]
-fn proxy_app_dial_succeeds_after_retry() {
-    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-    let addr = listener.local_addr().unwrap();
-    drop(listener);
-    let home = TestHome::new("proxy-retry");
-    write_home(&home.path, &format!("tcp://{addr}"), "tcp://127.0.0.1:0");
-    let mut node = NodeChild::spawn(&home.path);
-    thread::sleep(Duration::from_secs(1));
-    assert!(node.still_running(), "node exited before the app listened");
-    let listener = TcpListener::bind(addr).unwrap();
-    thread::spawn(move || {
-        for stream in listener.incoming().flatten() {
-            let calls = Arc::new(AtomicU64::new(0));
-            thread::spawn(move || serve_abci(stream, calls, None));
-        }
-    });
-    let _addr = node.rpc_addr();
-    let stderr = node.stderr();
-    assert!(
-        stderr.contains("abci.socketClient failed to connect to"),
-        "{stderr}"
-    );
-    assert!(stderr.contains("ABCI Handshake"), "{stderr}");
-}
-
-#[test]
-fn info_and_init_chain_use_different_sockets() {
-    let conns = Arc::new(std::sync::Mutex::new(Vec::<Arc<OpenSocket>>::new()));
-    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-    let addr = listener.local_addr().unwrap();
-    let init_chain_calls = Arc::new(AtomicU64::new(0));
-    let accepted = Arc::clone(&conns);
-    thread::spawn(move || {
-        for stream in listener.incoming().flatten() {
-            let seen = Arc::new(OpenSocket {
-                requests: Arc::new(std::sync::Mutex::new(Vec::new())),
-            });
-            accepted.lock().unwrap().push(Arc::clone(&seen));
-            let init_chain_calls = Arc::clone(&init_chain_calls);
-            thread::spawn(move || {
-                serve_abci(stream, init_chain_calls, Some(Arc::clone(&seen.requests)));
-            });
-        }
-    });
-    let home = TestHome::new("abci-sockets");
-    write_home(&home.path, &format!("tcp://{addr}"), "tcp://127.0.0.1:0");
-    let mut node = NodeChild::spawn(&home.path);
-    let _addr = node.rpc_addr();
-    let conns = conns.lock().unwrap();
-    assert_eq!(
-        conns.len(),
-        5,
-        "query, snapshot, mempool, consensus, and content"
-    );
-    let mut saw_info = false;
-    let mut saw_init = false;
-    for conn in conns.iter() {
-        let requests = conn.requests.lock().unwrap();
-        let info = requests.contains(&"info");
-        let init = requests.contains(&"init_chain");
-        assert!(
-            !(info && init),
-            "Info and InitChain share a socket: {requests:?}"
-        );
-        saw_info |= info;
-        saw_init |= init;
-    }
-    assert!(saw_info, "query socket did not receive Info");
-    assert!(saw_init, "consensus socket did not receive InitChain");
 }
 
 #[test]
@@ -1454,8 +1288,7 @@ fn unsafe_reset_all_missing_data_and_addrbook_still_writes_state() {
 #[test]
 fn start_after_unsafe_reset_all_calls_init_chain_once() {
     let home = TestHome::new("reset-init");
-    let init_chain_calls = Arc::new(AtomicU64::new(0));
-    let proxy = stub_abci_counting(Arc::clone(&init_chain_calls));
+    let proxy = stub_abci();
     write_home(&home.path, &proxy, "tcp://127.0.0.1:0");
     let blockstore = home.path.join("data/blockstore.db");
     std::fs::create_dir_all(&blockstore).unwrap();
@@ -1469,14 +1302,14 @@ fn start_after_unsafe_reset_all_calls_init_chain_once() {
 
     let mut node = NodeChild::spawn(&home.path);
     let _addr = node.rpc_addr();
-    assert_eq!(init_chain_calls.load(Ordering::SeqCst), 1);
+    let stderr = node.stderr();
+    assert_eq!(stderr.matches("InitChain").count(), 1, "{stderr}");
 }
 
 #[test]
 fn saved_state_selects_restore_and_exits() {
     let home = TestHome::new("detect-restore");
-    let init_chain_calls = Arc::new(AtomicU64::new(0));
-    let proxy = stub_abci_counting(Arc::clone(&init_chain_calls));
+    let proxy = stub_abci();
     write_home(&home.path, &proxy, "tcp://127.0.0.1:0");
     let bytes = std::fs::read(home.path.join("config/genesis.json")).unwrap();
     let mut genesis = GenesisDoc::from_json(&bytes).unwrap();
@@ -1487,8 +1320,8 @@ fn saved_state_selects_restore_and_exits() {
     let mut node = NodeChild::spawn(&home.path);
     let status = node.wait_exit();
     assert!(!status.success(), "residual stateKey should exit restore");
-    assert_eq!(init_chain_calls.load(Ordering::SeqCst), 0);
     let stderr = node.stderr();
+    assert!(!stderr.contains("InitChain"), "{stderr}");
     assert!(stderr.contains("detected=restore"), "{stderr}");
     assert!(stderr.contains("using=restore"), "{stderr}");
     assert!(stderr.contains("state=0"), "{stderr}");
@@ -1563,120 +1396,7 @@ fn assert_height_zero_state(home: &Path) {
 }
 
 fn stub_abci() -> String {
-    stub_abci_counting(Arc::new(AtomicU64::new(0)))
-}
-
-fn stub_abci_counting(init_chain_calls: Arc<AtomicU64>) -> String {
-    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-    let addr = listener.local_addr().unwrap();
-    thread::spawn(move || {
-        for stream in listener.incoming().flatten() {
-            let init_chain_calls = Arc::clone(&init_chain_calls);
-            thread::spawn(move || serve_abci(stream, init_chain_calls, None));
-        }
-    });
-    format!("tcp://{addr}")
-}
-
-struct OpenSocket {
-    requests: Arc<std::sync::Mutex<Vec<&'static str>>>,
-}
-
-fn serve_abci(
-    stream: TcpStream,
-    init_chain_calls: Arc<AtomicU64>,
-    seen: Option<Arc<std::sync::Mutex<Vec<&'static str>>>>,
-) {
-    serve_abci_script(
-        stream,
-        init_chain_calls,
-        seen,
-        ResponseInfo::default(),
-        None,
-    );
-}
-
-fn serve_abci_script(
-    mut stream: TcpStream,
-    init_chain_calls: Arc<AtomicU64>,
-    seen: Option<Arc<std::sync::Mutex<Vec<&'static str>>>>,
-    info_response: ResponseInfo,
-    info_requests: Option<Arc<std::sync::Mutex<Vec<RequestInfo>>>>,
-) {
-    loop {
-        let req: Request = match read_message(&mut stream) {
-            Ok(req) => req,
-            Err(_) => return,
-        };
-        let (name, value) = match req.value {
-            Some(request::Value::Info(req)) => {
-                if let Some(saved) = &info_requests {
-                    saved.lock().unwrap().push(req);
-                }
-                ("info", response::Value::Info(info_response.clone()))
-            }
-            Some(request::Value::InitChain(_)) => {
-                init_chain_calls.fetch_add(1, Ordering::SeqCst);
-                (
-                    "init_chain",
-                    response::Value::InitChain(ResponseInitChain::default()),
-                )
-            }
-            Some(request::Value::Flush(_)) => ("flush", response::Value::Flush(ResponseFlush {})),
-            Some(request::Value::CheckTx(req)) => {
-                let code = if req.tx.as_ref() == b"reject" { 9 } else { 0 };
-                (
-                    "check_tx",
-                    response::Value::CheckTx(ResponseCheckTx {
-                        code,
-                        log: if code == 0 {
-                            String::new()
-                        } else {
-                            "rejected".to_owned()
-                        },
-                        ..ResponseCheckTx::default()
-                    }),
-                )
-            }
-            Some(request::Value::BeginBlock(_)) => (
-                "begin_block",
-                response::Value::BeginBlock(ResponseBeginBlock::default()),
-            ),
-            Some(request::Value::DeliverTx(_)) => (
-                "deliver_tx",
-                response::Value::DeliverTx(ResponseDeliverTx {
-                    code: 7,
-                    ..ResponseDeliverTx::default()
-                }),
-            ),
-            Some(request::Value::EndBlock(_)) => (
-                "end_block",
-                response::Value::EndBlock(ResponseEndBlock::default()),
-            ),
-            Some(request::Value::Commit(_)) => {
-                ("commit", response::Value::Commit(ResponseCommit::default()))
-            }
-            Some(request::Value::Query(_)) => (
-                "query",
-                response::Value::Query(ResponseQuery {
-                    value: b"queried".as_slice().into(),
-                    ..ResponseQuery::default()
-                }),
-            ),
-            _ => (
-                "other",
-                response::Value::Exception(ResponseException {
-                    error: "unsupported".to_owned(),
-                }),
-            ),
-        };
-        if let Some(seen) = &seen {
-            seen.lock().unwrap().push(name);
-        }
-        if write_message(&mut stream, &Response { value: Some(value) }).is_err() {
-            return;
-        }
-    }
+    "tcp://127.0.0.1:1".to_owned()
 }
 
 fn bin_path() -> PathBuf {

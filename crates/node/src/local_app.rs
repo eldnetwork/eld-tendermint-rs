@@ -6,7 +6,6 @@
 //! nested content message here and raw bytes on the app, so [`LocalAbciApp::content`]
 //! encodes that message itself.
 //!
-//! `eld-tendermint start` dials the socket client unless `ELD_ABCI_APP=local`.
 //! [`crate::local_start`] builds this wrapper and [`crate::app::AbciApp`] calls it.
 
 use std::sync::{Arc, Mutex};
@@ -47,7 +46,7 @@ where
     content: Arc<ContentConnection<C>>,
     /// Fires after the first commit whose block height is greater than zero.
     /// First-commit signal. `start` keeps it for the one-block test.
-    /// `ELD_ABCI_APP=local` gives it to `after_first_commit` and stores nothing here.
+    /// Startup gives it to `after_first_commit` and stores nothing here.
     #[allow(dead_code)]
     ready: Mutex<Option<oneshot::Receiver<()>>>,
     runtime: Runtime,
@@ -60,7 +59,7 @@ where
 {
     /// Build the connections, then own a runtime that can `block_on` them.
     ///
-    /// The one-block test calls this. `ELD_ABCI_APP=local` uses
+    /// The one-block test calls this. Startup uses
     /// [`Self::from_connections`] after it has loaded config and capacity.
     ///
     /// # Errors

@@ -49,6 +49,7 @@ tungstenite = "0.26"
 [dev-dependencies]
 base64 = "0.22"
 ed25519-dalek = "2.1.1"
+eld-app-common = { version = "0.0.1", path = "../app-common" }
 tempfile = "3.10.0"
 eld-tendermint-abci = { version = "0.0.1", path = "../abci" }
 eld-tendermint-config = { version = "0.0.1", path = "../config" }
