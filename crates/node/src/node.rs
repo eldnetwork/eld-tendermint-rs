@@ -9,7 +9,6 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread::{self, JoinHandle};
 use std::time::Duration;
 
-use eld_tendermint_abci::SocketClient;
 use eld_tendermint_blockchain::{
     Reactor as BlockchainReactor, channel_descriptors as blockchain_channels,
 };
@@ -34,16 +33,17 @@ use eld_tendermint_state::{
     CommitEvents, IndexTxs, StateStore, TM_CORE_SEMVER, TxIndex, load_or_init_chain,
 };
 use eld_tendermint_store::{BlockStore, RocksDb};
-use eld_tendermint_types::{BLOCK_PROTOCOL, Level, log_line, upper_hex};
+use eld_tendermint_types::{BLOCK_PROTOCOL, Level, log_line};
 
-use crate::app::{AbciApp, info_request};
+use crate::app::AbciApp;
 use crate::boot_mode::{BootMode, PreparedNode, detect_boot_mode};
 use crate::error::{Error, fail};
+use crate::local_start::{LocalAppPaths, open_local_app};
 use crate::restore::prepare_restore;
 use crate::rpc::NodeStatus;
 use crate::ws::{CommitPublisher, SubscriptionHub};
 
-/// `eld-tendermint start [--home <dir>] [--proxy-app <addr>]` blocks on the connection accept loop. That loop serves REST and JSON-RPC.
+/// `eld-tendermint start [--home <dir>]` blocks on the connection accept loop. That loop serves REST and JSON-RPC.
 /// `eld-tendermint unsafe-reset-all` returns after wiping chain data.
 ///
 /// # Errors
@@ -51,8 +51,8 @@ use crate::ws::{CommitPublisher, SubscriptionHub};
 /// Returns the first startup or reset failure. The caller prints it and exits 1.
 pub fn run() -> Result<(), Error> {
     match command_from_args()? {
-        Command::Start { home, proxy_app } => {
-            let process = boot(&home, proxy_app.as_deref())?;
+        Command::Start { home } => {
+            let process = boot(&home)?;
             let listener = TcpListener::bind(process.rpc_addr).map_err(fail)?;
             let bound = listener.local_addr().map_err(fail)?;
             println!("rpc: {bound}");
@@ -74,14 +74,8 @@ pub fn run() -> Result<(), Error> {
 }
 
 enum Command {
-    Start {
-        home: PathBuf,
-        proxy_app: Option<String>,
-    },
-    UnsafeResetAll {
-        home: PathBuf,
-        keep_addr_book: bool,
-    },
+    Start { home: PathBuf },
+    UnsafeResetAll { home: PathBuf, keep_addr_book: bool },
 }
 
 struct NodeProcess {
@@ -106,22 +100,19 @@ impl Drop for NodeProcess {
     }
 }
 
-fn boot(home: &Path, proxy_app: Option<&str>) -> Result<NodeProcess, Error> {
+fn boot(home: &Path) -> Result<NodeProcess, Error> {
     let mut mode = detect_boot_mode(home)?;
     loop {
         mode = match mode {
-            BootMode::Fresh => BootMode::Running(prepare_fresh(home, proxy_app)?),
-            BootMode::Restore => BootMode::Running(prepare_restore(home, proxy_app)?),
+            BootMode::Fresh => BootMode::Running(prepare_fresh(home)?),
+            BootMode::Restore => BootMode::Running(prepare_restore(home)?),
             BootMode::Running(prepared) => return start_from_existing_state(prepared),
         };
     }
 }
 
-fn prepare_fresh(home: &Path, proxy_app: Option<&str>) -> Result<PreparedNode, Error> {
-    let mut config = load_home(home).map_err(fail)?;
-    if let Some(proxy_app) = proxy_app {
-        config.base.proxy_app = proxy_app.to_owned();
-    }
+fn prepare_fresh(home: &Path) -> Result<PreparedNode, Error> {
+    let config = load_home(home).map_err(fail)?;
     let block = BLOCK_PROTOCOL.to_string();
     log_line(
         Level::Info,
@@ -159,7 +150,7 @@ fn prepare_fresh(home: &Path, proxy_app: Option<&str>) -> Result<PreparedNode, E
     };
     let block_store = open_block_store(&config)?;
     let state_store = Arc::new(open_state_store(&config)?);
-    let app = connect_app(&config.base.proxy_app)?;
+    let app = open_app()?;
     let state = load_or_init_chain(&state_store, &mut genesis, |request| {
         app.init_chain(request)
     })
@@ -694,87 +685,9 @@ fn open_state_store(config: &Config) -> Result<StateStore<RocksDb>, Error> {
     Ok(StateStore::new(db))
 }
 
-/// `dialRetryIntervalSeconds`. `mustConnect` is false, so a failed dial retries.
-const DIAL_RETRY_INTERVAL: Duration = Duration::from_secs(3);
-
-pub(crate) fn connect_app(proxy_app: &str) -> Result<AbciApp, Error> {
-    log_line(
-        Level::Info,
-        "proxy",
-        "Connecting to ABCI app",
-        &[("proxy_app", proxy_app)],
-    );
-    let addr = proxy_app
-        .strip_prefix("tcp://")
-        .filter(|addr| !addr.is_empty())
-        .ok_or_else(|| Error::new(format!("proxy_app is not tcp: {proxy_app}")))?;
-    // `multiAppConn.OnStart` order: query, snapshot, mempool, consensus.
-    // Each dial is `socketClient.OnStart` with `mustConnect == false`.
-    // Content is its own dial to the same address. The first request on it is `RequestContent`.
-    let mut query = dial_abci(proxy_app, addr, "query");
-    let snapshot = dial_abci(proxy_app, addr, "snapshot");
-    let mempool = dial_abci(proxy_app, addr, "mempool");
-    let consensus = dial_abci(proxy_app, addr, "consensus");
-    let content = dial_abci(proxy_app, addr, "content");
-    let info = match query.info(info_request()) {
-        Ok(info) => info,
-        Err(err) => return Err(abci_failed(err)),
-    };
-    let app_version = info.app_version.to_string();
-    let last_block_height = info.last_block_height.to_string();
-    log_line(
-        Level::Info,
-        "consensus",
-        "ABCI Handshake",
-        &[
-            ("app_version", app_version.as_str()),
-            ("last_block_height", last_block_height.as_str()),
-        ],
-    );
-    let app_hash = upper_hex(&info.last_block_app_hash);
-    log_line(
-        Level::Info,
-        "consensus",
-        "Completed ABCI Handshake - Tendermint and App are synced",
-        &[
-            ("appHeight", last_block_height.as_str()),
-            ("appHash", app_hash.as_str()),
-        ],
-    );
-    Ok(AbciApp::new(query, snapshot, mempool, consensus, content))
-}
-
-fn dial_abci(proxy_app: &str, addr: &str, connection: &'static str) -> SocketClient {
-    loop {
-        match SocketClient::connect(addr) {
-            Ok(client) => return client,
-            Err(err) => {
-                let reason = err.to_string();
-                let message = format!(
-                    "abci.socketClient failed to connect to {proxy_app}. Retrying after 3s..."
-                );
-                log_line(
-                    Level::Error,
-                    "abci-client",
-                    &message,
-                    &[("connection", connection), ("err", reason.as_str())],
-                );
-                thread::sleep(DIAL_RETRY_INTERVAL);
-            }
-        }
-    }
-}
-
-fn abci_failed(err: impl std::fmt::Display) -> Error {
-    let failed = fail(err);
-    let reason = failed.to_string();
-    log_line(
-        Level::Error,
-        "proxy",
-        "ABCI connection failed",
-        &[("err", reason.as_str())],
-    );
-    failed
+/// Open the in-process app. Paths are the ones `eld-node` already opens.
+pub(crate) fn open_app() -> Result<AbciApp, Error> {
+    open_local_app(&LocalAppPaths::from_env()?)
 }
 
 fn parse_tcp(laddr: &str) -> Result<SocketAddr, Error> {
@@ -801,22 +714,17 @@ fn command_from_args() -> Result<Command, Error> {
 
 fn parse_start(mut args: impl Iterator<Item = String>) -> Result<Command, Error> {
     let mut home = None;
-    let mut proxy_app = None;
     while let Some(arg) = args.next() {
         if arg == "--home" {
             home = Some(require_value(&mut args, "--home")?);
         } else if let Some(value) = arg.strip_prefix("--home=") {
             home = Some(non_empty(value, "--home")?);
-        } else if arg == "--proxy-app" {
-            proxy_app = Some(require_value(&mut args, "--proxy-app")?);
-        } else if let Some(value) = arg.strip_prefix("--proxy-app=") {
-            proxy_app = Some(non_empty(value, "--proxy-app")?);
         } else {
             return Err(Error::new(format!("unknown argument {arg}")));
         }
     }
     let home = resolve_home(home.as_deref()).map_err(fail)?;
-    Ok(Command::Start { home, proxy_app })
+    Ok(Command::Start { home })
 }
 
 fn parse_reset(mut args: impl Iterator<Item = String>) -> Result<Command, Error> {

@@ -4,9 +4,26 @@
 # curve25519-dalek 4.1.3 comes from ed25519-dalek 2 and x25519-dalek 2.
 # RUSTSEC-2026-0620 is the AVX-512 scalar-multiplication bug. The fix is
 # 5.1.0, which those crates do not use yet. On 4.1.3 that backend is
-# selected only on nightly, and this repo builds with stable 1.86.0.
+# selected only on nightly, and this repo builds with stable 1.88.0.
+# tendermint-rpc 0.40 (eld-app-client) pins reqwest 0.11 / rustls 0.21.
+# Unmaintained notices, not vulnerabilities:
+# paste comes from flex-error in tendermint 0.40.
+# rustls-pemfile 1.0 comes from that same reqwest 0.11 pin.
+# bincode 1.3 is the on-disk encoding for app records; bincode 2 is a different format.
+# chrono 0.4 is the time type in the ABCI app. RUSTSEC-2026-0543 is unmaintained only.
 [advisories]
 ignore = [
+    "RUSTSEC-2024-0436",
+    "RUSTSEC-2025-0134",
+    "RUSTSEC-2025-0141",
+    "RUSTSEC-2026-0098",
+    "RUSTSEC-2026-0099",
+    "RUSTSEC-2026-0104",
+    "RUSTSEC-2026-0258",
+    "RUSTSEC-2026-0346",
+    "RUSTSEC-2026-0349",
+    "RUSTSEC-2026-0382",
     "RUSTSEC-2026-0418",
+    "RUSTSEC-2026-0543",
     "RUSTSEC-2026-0620",
 ]

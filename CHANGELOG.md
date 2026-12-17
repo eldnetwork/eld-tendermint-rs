@@ -8,6 +8,15 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
+- `eld-abci-app` crate (`crates/abci-app`): node config, errors/identity/sys_disk/broadcast_log, pagination, storage (RocksDB), app_state (including committed-head CADO lookup), capacity (`CapacityManager`, registration, challenge validation, missing-content tracker, on-ready), indexer (`TransactionIndexer` plus Tendermint RPC sync/prune OS threads and wire types), `abci_interface::{chain_tip, snapshot, info, mempool, content, consensus}` (Snapshot; Info; Mempool; Content; Consensus connection, begin/end/commit/deliver_tx, init_chain, epoch/challenges/rewards, tx processors), `content::channel_rpc` (challenge send / content sync JSON-RPC), and `ContentTempStorage`, ported from `eld-chain` `node_app` with the same public signatures. Pinboard prune/GC workers and consensus/app_state unit tests stay in `eld-node` for now. Vendors Eld-patched `abci-rs` / `tendermint-proto` 0.23.7 for `RestoreAppState`.
+- `eld-app-client` crate (`crates/app-client`): Tendermint RPC / ABCI helpers, node app REST, `ClientConfig` / endpoint URL resolution, `ChainClient` facade, and wallet store config (`api::abci`, `api::rest`, `config`, `endpoint`, `facade`, `wallet_store_config`, `to_timespec`) ported from `eld-chain` `eld-client` with the same public signatures. Includes `config/config.json.example` and rustdoc / README quick-start samples (query account, transfer). Needs rustc 1.88 (toolchain bumped with this crate).
+- `eld-app-common` crate (`crates/app-common`): holds the former `eld-chain` `eld-common` surface (accounts, txs, CADO, capacity, validation, wallet, fees, protocol constants, …) with the same public signatures. README covers modules, encoding, hex/ID conventions (from `TYPE_DESIGN.md`), and wallets. `NOTICE` for `Coin` third-party attribution lives here. `eld-chain` depends on this crate directly (no `eld-common` facade).
+
+### Changed
+
+- `AbciApp` calls either the ABCI sockets or `LocalAbciApp`. `eld-tendermint start` still dials the sockets. The begin-block height, `broadcast_tx_commit` waiter, and content waiter stay on `AbciApp`.
+- `build_abci_connections` in `eld-abci-app` constructs the five ABCI connections, the chain tip, and the first-commit ready receiver without binding a port. `eld-node` still wraps those connections in the ABCI server and listens.
+- Workspace / toolchain rustc is **1.88.0** (was 1.86.0) so `eld-app-client` can use `tendermint-rpc` / `reqwest`.
 - `eld-tendermint-proto::constants::MAX_BLOB_BYTES` so the ABCI app can share the 1 MiB content-channel cap without depending on the content reactor. `eld-tendermint-content` re-exports the same const.
 - `eld-tendermint-proto::constants::BLOCKS_PER_EPOCH` (was only on the consensus summary module). Consensus re-exports it.
 - `GET /status` returns the same JSON as the `status` RPC method, with `id` `-1`, so a load balancer can check the RPC port over HTTP.

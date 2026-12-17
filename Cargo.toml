@@ -2,6 +2,9 @@
 resolver = "2"
 members = [
     "crates/abci",
+    "crates/abci-app",
+    "crates/app-client",
+    "crates/app-common",
     "crates/blockchain",
     "crates/config",
     "crates/consensus",
@@ -22,7 +25,7 @@ members = [
 [workspace.package]
 authors = ["Eld network"]
 edition = "2024"
-rust-version = "1.86.0"
+rust-version = "1.88.0"
 license = "Apache-2.0"
 repository = "https://github.com/eldnetwork/eld-tendermint-rs"
 homepage = "https://github.com/eldnetwork/eld-tendermint-rs"
@@ -43,3 +46,9 @@ unwrap_used = "deny"
 expect_used = "deny"
 dbg_macro = "deny"
 todo = "deny"
+
+# Eld-patched ABCI socket + proto (RestoreAppState / Content). Version 0.23.7 only
+# replaces crates.io deps that ask for 0.23.x; tendermint-rpc 0.40 keeps crates.io 0.40.x.
+[patch.crates-io]
+tendermint-proto = { path = "vendor/tendermint-proto" }
+abci-rs = { path = "vendor/abci-rs" }

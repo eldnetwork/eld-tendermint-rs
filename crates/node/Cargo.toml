@@ -19,6 +19,10 @@ name = "eld-tendermint"
 path = "src/main.rs"
 
 [dependencies]
+abci-rs = { version = "0.11.3", features = ["use-tokio"] }
+eld-abci-app = { version = "0.0.1", path = "../abci-app" }
+eld-app-client = { version = "0.0.1", path = "../app-client" }
+eld-app-common = { version = "0.0.1", path = "../app-common" }
 eld-tendermint-abci = { version = "0.0.1", path = "../abci" }
 eld-tendermint-blockchain = { version = "0.0.1", path = "../blockchain" }
 eld-tendermint-config = { version = "0.0.1", path = "../config" }
@@ -35,12 +39,18 @@ eld-tendermint-store = { version = "0.0.1", path = "../store" }
 eld-tendermint-types = { version = "0.0.1", path = "../types" }
 base64 = "0.22"
 hex = "0.4"
+prost = "0.13"
+prost010 = { package = "prost", version = "0.10.4" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+tokio = { version = "1", features = ["io-util", "rt-multi-thread", "sync", "time"] }
 tungstenite = "0.26"
 
 [dev-dependencies]
 base64 = "0.22"
+ed25519-dalek = "2.1.1"
+eld-app-common = { version = "0.0.1", path = "../app-common" }
+tempfile = "3.10.0"
 eld-tendermint-abci = { version = "0.0.1", path = "../abci" }
 eld-tendermint-config = { version = "0.0.1", path = "../config" }
 eld-tendermint-crypto = { version = "0.0.1", path = "../crypto" }
