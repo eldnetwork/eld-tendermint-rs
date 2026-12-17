@@ -7,10 +7,11 @@ all-features = true
 [advisories]
 # "none" keeps unmaintained notices from failing CI.
 # Vulnerabilities and yanked crates still fail.
-# paste (RUSTSEC-2024-0436), rustls-pemfile 1 (RUSTSEC-2025-0134), and
-# bincode 1.3 (RUSTSEC-2025-0141) are unmaintained only. Listing them in
-# ignore warns that no advisory was checked, because this field is "none".
-# cargo audit ignores those three IDs in .cargo/audit.toml.
+# paste (RUSTSEC-2024-0436), rustls-pemfile 1 (RUSTSEC-2025-0134),
+# bincode 1.3 (RUSTSEC-2025-0141), and chrono 0.4 (RUSTSEC-2026-0543)
+# are unmaintained only. Listing them in ignore warns that no advisory
+# was checked, because this field is "none".
+# cargo audit ignores those IDs in .cargo/audit.toml.
 unmaintained = "none"
 yanked = "deny"
 # curve25519-dalek 4.1.3 comes from ed25519-dalek 2 and x25519-dalek 2.
@@ -92,6 +93,8 @@ skip = [
     { crate = "toml_datetime@0.6.11", reason = "toml_edit 0.22 beside proc-macro-crate / reference-trie" },
     { crate = "toml_edit@0.22.27", reason = "tendermint-config / tendermint 0.40 beside newer toml_edit" },
     { crate = "winnow@0.7.15", reason = "toml_edit 0.22 beside winnow 1 via reference-trie" },
+    { crate = "windows-result@0.4.1", reason = "iana-time-zone via chrono 0.4" },
+    { crate = "windows-strings@0.5.1", reason = "windows-core via iana-time-zone / chrono 0.4" },
 ]
 skip-tree = [
     { crate = "windows-sys", reason = "windows-sys and its targets bump independently across crates" },
