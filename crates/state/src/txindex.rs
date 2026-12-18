@@ -22,12 +22,12 @@ pub trait IndexTxs: Send + Sync {
     /// Returns a database or decode error. A failure must not panic the process.
     fn index_committed(&self, block: &Block, results: &[ResponseDeliverTx]) -> Result<(), Error>;
 
-    /// Delete indexed transactions for heights below `prune_to`.
+    /// Delete indexed transactions for `from_height <= height < prune_to`.
     ///
     /// # Errors
     ///
     /// Returns a database error. A missing key is not an error.
-    fn prune_txs(&self, prune_to: i64) -> Result<u64, Error>;
+    fn prune_txs(&self, from_height: i64, prune_to: i64) -> Result<u64, Error>;
 }
 
 /// What the node calls after `save_block` and a successful index write.
@@ -142,7 +142,10 @@ impl<D: Db> TxIndex<D> {
         Ok(found)
     }
 
-    /// Delete all indexed txs for heights < `prune_to`.
+    /// Delete indexed txs for `from_height <= height < prune_to`.
+    ///
+    /// `from_height` is the first height not covered by the last successful prune.
+    /// Heights below 1 are not stored. An empty range deletes nothing.
     ///
     /// Each deleted transaction removes its hash key, its `tx.height` key, and
     /// the event keys stored with that result. A missing or undecodable result
@@ -152,15 +155,16 @@ impl<D: Db> TxIndex<D> {
     /// # Errors
     ///
     /// Returns a database error. A missing key is not an error.
-    pub fn prune_txs(&self, prune_to: i64) -> Result<u64, Error> {
-        if prune_to <= 0 {
+    pub fn prune_txs(&self, from_height: i64, prune_to: i64) -> Result<u64, Error> {
+        let start = from_height.max(1);
+        if prune_to <= start {
             return Ok(0);
         }
 
         let mut deleted = 0u64;
         let mut batch = Batch::new();
 
-        for height in 1..prune_to {
+        for height in start..prune_to {
             let prefix = format!("tx.height/{height}/").into_bytes();
             let rows = self
                 .db
@@ -212,8 +216,8 @@ impl<D: Db + 'static> IndexTxs for TxIndex<D> {
         TxIndex::index_committed(self, block, results)
     }
 
-    fn prune_txs(&self, prune_to: i64) -> Result<u64, Error> {
-        TxIndex::prune_txs(self, prune_to)
+    fn prune_txs(&self, from_height: i64, prune_to: i64) -> Result<u64, Error> {
+        TxIndex::prune_txs(self, from_height, prune_to)
     }
 }
 
@@ -407,8 +411,9 @@ mod tests {
             .index_committed(&block_with(2, tx_b), &[deliver(true)])
             .expect("index height 2");
 
-        let deleted = index.prune_txs(2).expect("prune");
+        let deleted = index.prune_txs(1, 2).expect("prune");
         assert!(deleted >= 1);
+        assert_eq!(index.prune_txs(2, 2).expect("empty range"), 0);
 
         let hash_a = Tx::new(tx_a.to_vec()).hash();
         let hash_b = Tx::new(tx_b.to_vec()).hash();

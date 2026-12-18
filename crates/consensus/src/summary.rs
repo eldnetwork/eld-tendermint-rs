@@ -242,7 +242,11 @@ impl<D: Db> SummaryManager<D> {
 
 /// Deletes block-store and tx-index data below `end_height + 1` on a new thread.
 ///
-/// A missing tx index skips tx deletion. Errors are logged. The thread is not joined.
+/// Tx deletion starts at the height after `last_pruned_height`. A missing marker
+/// starts at height 1. The marker is written only after both deletes succeed, so a
+/// crash retries the same gap. A missing tx index skips tx deletion and still
+/// records the marker when the block delete succeeds. Errors are logged. The
+/// thread is not joined.
 pub fn spawn_prune<D: Db + 'static>(
     store: Arc<BlockStore<D>>,
     tx_index: Option<Arc<dyn IndexTxs>>,
@@ -252,7 +256,7 @@ pub fn spawn_prune<D: Db + 'static>(
         let prune_to = end_height + 1;
         let prune_to_text = prune_to.to_string();
         let end_height_text = end_height.to_string();
-        match store.prune_blocks(prune_to) {
+        let blocks_ok = match store.prune_blocks(prune_to) {
             Ok(pruned) => {
                 let pruned = pruned.to_string();
                 log_line(
@@ -264,6 +268,7 @@ pub fn spawn_prune<D: Db + 'static>(
                         ("prune_to", prune_to_text.as_str()),
                     ],
                 );
+                true
             }
             Err(err) => {
                 let err = err.to_string();
@@ -276,30 +281,57 @@ pub fn spawn_prune<D: Db + 'static>(
                         ("err", err.as_str()),
                     ],
                 );
+                false
             }
-        }
-        let Some(tx_index) = tx_index else {
-            return;
         };
-        match tx_index.prune_txs(prune_to) {
-            Ok(pruned) => {
-                let pruned = pruned.to_string();
-                log_line(
-                    Level::Info,
-                    "consensus",
-                    "pruned txs",
-                    &[
-                        ("pruned", pruned.as_str()),
-                        ("prune_to", prune_to_text.as_str()),
-                    ],
-                );
-            }
-            Err(err) => {
+        let from_height = store
+            .load_last_pruned_height()
+            .map(|height| height.saturating_add(1))
+            .unwrap_or(1);
+        let from_height_text = from_height.to_string();
+        let txs_ok = match &tx_index {
+            None => true,
+            Some(index) => match index.prune_txs(from_height, prune_to) {
+                Ok(pruned) => {
+                    let pruned = pruned.to_string();
+                    log_line(
+                        Level::Info,
+                        "consensus",
+                        "pruned txs",
+                        &[
+                            ("pruned", pruned.as_str()),
+                            ("from_height", from_height_text.as_str()),
+                            ("prune_to", prune_to_text.as_str()),
+                        ],
+                    );
+                    true
+                }
+                Err(err) => {
+                    let err = err.to_string();
+                    log_line(
+                        Level::Error,
+                        "consensus",
+                        "tx prune failed",
+                        &[
+                            ("end_height", end_height_text.as_str()),
+                            ("err", err.as_str()),
+                        ],
+                    );
+                    false
+                }
+            },
+        };
+        let marker_is_behind = match store.load_last_pruned_height() {
+            Some(height) => height < end_height,
+            None => true,
+        };
+        if blocks_ok && txs_ok && marker_is_behind {
+            if let Err(err) = store.save_last_pruned_height(end_height) {
                 let err = err.to_string();
                 log_line(
                     Level::Error,
                     "consensus",
-                    "tx prune failed",
+                    "prune marker was not saved",
                     &[
                         ("end_height", end_height_text.as_str()),
                         ("err", err.as_str()),
@@ -317,6 +349,7 @@ pub fn spawn_prune<D: Db + 'static>(
 /// The last case writes nothing: `prune_blocks` will not delete the tip, so the next
 /// call tries again after one more block is stored.
 ///
+/// Tx deletion starts at the height after the marker. A missing marker starts at 1.
 /// The marker is written only after the tx prune succeeds. A missing marker is not
 /// height 0. Height 0 means a finished prune whose summary ended at 0.
 ///
@@ -372,8 +405,9 @@ pub fn catch_up_prune<D: Db + 'static>(
     } else {
         0
     };
+    let from_height = last.map(|height| height.saturating_add(1)).unwrap_or(1);
     if let Some(tx_index) = tx_index.as_ref() {
-        tx_index.prune_txs(target)?;
+        tx_index.prune_txs(from_height, target)?;
     }
     store
         .save_last_pruned_height(end_height)
@@ -617,7 +651,7 @@ mod tests {
         store.save_summary(&header, &body).expect("save summary");
 
         assert_eq!(store.prune_blocks(3).expect("prune blocks"), 2);
-        assert!(index.prune_txs(3).expect("prune txs") >= 2);
+        assert!(index.prune_txs(1, 3).expect("prune txs") >= 2);
 
         assert!(store.load_block(1).is_none());
         assert!(store.load_block(2).is_none());
