@@ -28,4 +28,5 @@ pub use cado_hash::InstanceWithCadoHash;
 #[allow(unused_imports)]
 pub use envelope::AppStateEnvelope;
 
-// Unit tests stay in `eld-node` (`node_app/src/app_state/tests.rs`) until capacity is ported.
+#[cfg(test)]
+mod tests;

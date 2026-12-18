@@ -20,3 +20,6 @@ pub mod tx_processor;
 pub use connection::{ConsensusConnection, ConsensusConnectionNewContext};
 pub use end_block::second_to_last_epoch_height;
 pub use rewards::ValidatorRewardManager;
+
+#[cfg(test)]
+mod tests;
