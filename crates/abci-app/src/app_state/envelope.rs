@@ -9,7 +9,7 @@ use eld_app_common::account::Account;
 use eld_app_common::address::Address;
 use eld_app_common::cado::{
     CADOMarkedForDeletion, CadoBody, CadoPath, CadoPathKey, CadoType, epoch_from_record_path_name,
-    epoch_record_path_name, epochs_fully_inside_window,
+    epoch_record_path_name,
 };
 use eld_app_common::coin::Coin;
 use eld_app_common::constants::cado::PATH_PREFIX_EPOCH_RECORD;
@@ -218,24 +218,28 @@ impl AppStateEnvelope {
         }
     }
 
-    /// Drop per-epoch records whose whole block span sits in `start_exclusive < h < end_exclusive`.
+    /// Drop per-epoch records whose exclusive end height sits in `start_exclusive < h <= end_exclusive`.
     ///
     /// The `LATEST` epoch alias is left in place. `blocks_per_epoch` is the protocol epoch length.
+    /// Matching numbered epoch CADOs are deleted from storage in the same pass.
     pub fn prune_data_between(
         &mut self,
         start_exclusive: i64,
         end_exclusive: i64,
         blocks_per_epoch: i64,
-    ) {
-        let Some((first, last)) =
-            epochs_fully_inside_window(start_exclusive, end_exclusive, blocks_per_epoch)
-        else {
-            return;
-        };
+        storage: &impl CADOStorage,
+    ) -> Result<(), EldError> {
+        if blocks_per_epoch <= 0 || start_exclusive >= end_exclusive {
+            return Ok(());
+        }
         let expired: Vec<i64> = self
             .epoch_records_index
-            .range(first..=last)
+            .iter()
             .copied()
+            .filter(|epoch| {
+                let epoch_end = epoch.saturating_add(1).saturating_mul(blocks_per_epoch);
+                epoch_end > start_exclusive && epoch_end <= end_exclusive
+            })
             .collect();
         for epoch in expired {
             let Ok(name) = epoch_record_path_name(epoch) else {
@@ -249,7 +253,11 @@ impl AppStateEnvelope {
             self.state_trie.remove(path_str.as_bytes());
             self.epoch_records_index.remove(&epoch);
             self.cado_cache.remove(path_str);
+            if storage.get_cado_by_path(path.clone())?.is_some() {
+                storage.system_delete_cado(path, &epoch.to_string())?;
+            }
         }
+        Ok(())
     }
 
     /// Committed epoch numbers plus any epoch records staged in the current block.

@@ -1,5 +1,5 @@
 use super::connection::ConsensusConnection;
-use crate::errors::handle_fatal_eld_error;
+use crate::errors::{handle_fatal_eld_error, handle_recoverable_eld_error};
 use crate::storage::traits::ConsensusConnectionStorage;
 use abci::types::*;
 use eld_app_common::address::Address;
@@ -166,7 +166,7 @@ where
 
             // Apply this block's staged PostMessage pins, then advance the frontier.
             // DeliverTx only stages into the envelope; LivePinSet updates here (before Commit).
-            // Epoch records leave the trie only when this frontier moves, so remember the old value.
+            // Remember the frontier before this block so the prune ceiling can use the previous value.
             let frontier_before = current_state.envelope.frontier;
             let dropped_pins = {
                 let mut live_pins = match self.live_pins.lock() {
@@ -203,19 +203,33 @@ where
                 let _ = self.pinboard_prune_tx.send(dropped_pins);
             }
 
-            // Drop epoch records only after the frontier moves. An unchanged frontier
-            // cannot newly cover an epoch, and the app hash is taken just below.
-            // Cap at the two-epoch live-range floor so previous + current epochs stay
-            // listed (same rule eld-tendermint uses for summary end_height).
-            if current_state.envelope.frontier > frontier_before {
-                let blocks_per_epoch = self.protocol_constants().blocks_per_epoch;
-                let end_exclusive = current_state.envelope.frontier.saturating_add(1).min(
-                    second_to_last_epoch_height(new_block_height, blocks_per_epoch),
-                );
-                if end_exclusive > 1 {
-                    current_state
-                        .envelope
-                        .prune_data_between(1, end_exclusive, blocks_per_epoch);
+            // Prune from the last frontier to this frontier. Truncate both ends
+            // so previous and current epochs stay.
+            let blocks_per_epoch = self.protocol_constants().blocks_per_epoch;
+            let start_exclusive =
+                frontier_before
+                    .saturating_add(1)
+                    .min(second_to_last_epoch_height(
+                        new_block_height.saturating_sub(1),
+                        blocks_per_epoch,
+                    ));
+            let end_exclusive =
+                current_state
+                    .envelope
+                    .frontier
+                    .saturating_add(1)
+                    .min(second_to_last_epoch_height(
+                        new_block_height,
+                        blocks_per_epoch,
+                    ));
+            if end_exclusive > start_exclusive {
+                if let Err(e) = current_state.envelope.prune_data_between(
+                    start_exclusive,
+                    end_exclusive,
+                    blocks_per_epoch,
+                    self.storage.as_ref(),
+                ) {
+                    handle_recoverable_eld_error(e);
                 }
             }
 

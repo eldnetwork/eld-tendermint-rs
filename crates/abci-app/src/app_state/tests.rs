@@ -747,7 +747,9 @@ fn prune_data_between_drops_epochs_fully_inside_the_window() {
 
     // frontier 25 → prune_data_between(1, 26). Epoch 1 is heights 10..20. Epoch 2 starts at 20.
     let trie_before = envelope.state_trie.root_hash();
-    envelope.prune_data_between(1, 26, blocks_per_epoch);
+    envelope
+        .prune_data_between(1, 26, blocks_per_epoch, &MockStorage)
+        .expect("prune");
 
     let epoch_path = |epoch: i64| {
         let key = epoch_record_path_name(epoch).expect("name");
@@ -764,7 +766,7 @@ fn prune_data_between_drops_epochs_fully_inside_the_window() {
         envelope
             .committed_cado_cache
             .get(epoch_path(0).as_str().as_bytes())
-            .is_some()
+            .is_none()
     );
     assert!(
         envelope
@@ -784,10 +786,69 @@ fn prune_data_between_drops_epochs_fully_inside_the_window() {
             .iter()
             .copied()
             .collect::<Vec<_>>(),
-        vec![0, 2]
+        vec![2]
     );
 
     assert_ne!(envelope.state_trie.root_hash(), trie_before);
+}
+
+#[test]
+fn prune_data_between_deletes_expired_epoch_cados_from_storage() {
+    use eld_app_common::cado::epoch_record_path_name;
+    use eld_app_common::validator::EpochRecord;
+
+    let temp_dir = tempfile::TempDir::new().expect("tempdir");
+    let rocksdb = std::sync::Arc::new(RocksDBStorage::new(temp_dir.path()).expect("rocksdb"));
+    let storage = HybridStorage::new(rocksdb);
+
+    let epoch_path = |epoch: i64| {
+        let key = epoch_record_path_name(epoch).expect("name");
+        CadoPath::new(CadoType::EpochRecord, CadoPathKey::Name(&key)).expect("path")
+    };
+    let put_epoch = |epoch: i64| {
+        let record = EpochRecord {
+            epoch,
+            start_block: epoch * 10,
+            active_validators: vec![],
+            active_capacity_validator: None,
+            challenged_capacity_validators: vec![],
+        };
+        let cado = CadoBody::immutable(
+            record.serialize_bin().expect("serialize"),
+            CADOMetadata::new(CadoType::EpochRecord, epoch.to_string()),
+        );
+        storage
+            .put_cado_type(epoch_path(epoch), cado.clone())
+            .expect("put epoch");
+        cado
+    };
+
+    let mut envelope = AppStateEnvelope::default();
+    for epoch in [0i64, 1, 2] {
+        let cado = put_epoch(epoch);
+        let path = epoch_path(epoch);
+        envelope
+            .committed_cado_cache
+            .insert(path.as_str().as_bytes(), cado.clone());
+        envelope
+            .state_trie
+            .insert(path.as_str().as_bytes(), &cado.content_hash());
+        envelope.insert_epoch_records_index_from_path(path.as_str());
+    }
+    let latest = latest_epoch_record_path();
+    let latest_cado = put_epoch(2);
+    storage
+        .put_cado_type(latest.clone(), latest_cado)
+        .expect("put latest");
+
+    envelope
+        .prune_data_between(1, 26, 10, &storage)
+        .expect("prune");
+
+    assert!(storage.get_cado_by_path(epoch_path(1)).unwrap().is_none());
+    assert!(storage.get_cado_by_path(epoch_path(0)).unwrap().is_none());
+    assert!(storage.get_cado_by_path(epoch_path(2)).unwrap().is_some());
+    assert!(storage.get_cado_by_path(latest.clone()).unwrap().is_some());
 }
 
 #[test]
@@ -811,7 +872,9 @@ fn prune_capped_at_two_epoch_ceiling_keeps_previous_and_current() {
         envelope.insert_epoch_records_index_from_path(path.as_str());
     }
 
-    envelope.prune_data_between(1, end_exclusive, blocks_per_epoch);
+    envelope
+        .prune_data_between(1, end_exclusive, blocks_per_epoch, &MockStorage)
+        .expect("prune");
 
     assert_eq!(
         envelope
@@ -820,6 +883,36 @@ fn prune_capped_at_two_epoch_ceiling_keeps_previous_and_current() {
             .copied()
             .collect::<Vec<_>>(),
         vec![3, 4]
+    );
+}
+
+#[test]
+fn prune_data_between_resumes_from_the_previous_frontier() {
+    use eld_app_common::cado::epoch_record_path_name;
+
+    let blocks_per_epoch = 10i64;
+    let mut envelope = AppStateEnvelope::default();
+    for epoch in [1i64, 2, 3] {
+        insert_test_epoch_cado(&mut envelope, epoch);
+        let key = epoch_record_path_name(epoch).expect("name");
+        let path = CadoPath::new(CadoType::EpochRecord, CadoPathKey::Name(&key)).expect("path");
+        envelope.insert_epoch_records_index_from_path(path.as_str());
+    }
+
+    envelope
+        .prune_data_between(1, 26, blocks_per_epoch, &MockStorage)
+        .expect("first prune");
+    envelope
+        .prune_data_between(26, 36, blocks_per_epoch, &MockStorage)
+        .expect("resume prune");
+
+    assert_eq!(
+        envelope
+            .epoch_records_index
+            .iter()
+            .copied()
+            .collect::<Vec<_>>(),
+        vec![3]
     );
 }
 
