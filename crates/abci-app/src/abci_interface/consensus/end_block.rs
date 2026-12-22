@@ -230,6 +230,11 @@ where
                     self.storage.as_ref(),
                 ) {
                     handle_recoverable_eld_error(e);
+                } else {
+                    info!(
+                        start_exclusive,
+                        end_exclusive, "Pruned epoch records in height range"
+                    );
                 }
             }
 
