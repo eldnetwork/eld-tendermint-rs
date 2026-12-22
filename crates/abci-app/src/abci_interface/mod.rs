@@ -14,3 +14,6 @@ pub mod snapshot;
 
 pub use consensus::{ConsensusConnection, ConsensusConnectionNewContext};
 pub use init::{AbciConnections, AbciConnectionsContext, build_abci_connections};
+
+#[cfg(test)]
+mod tests;
