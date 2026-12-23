@@ -348,20 +348,37 @@ pub trait PinboardQueryStorage: Send + Sync + 'static {
 
 /// Chain-wide dedup for rewarded capacity-proof challenges.
 pub trait VerifiedProofRewardDedupStorage: Send + Sync {
-    fn is_verified_proof_challenge_rewarded(&self, challenge_id: &str) -> Result<bool, EldError>;
+    fn is_verified_proof_challenge_rewarded(
+        &self,
+        challenge_id: &str,
+        challenge_height: i64,
+    ) -> Result<bool, EldError>;
 
     fn put_verified_proof_challenge_rewarded_with_tx(
         &self,
         challenge_id: &str,
+        challenge_height: i64,
         tx: &Transaction<'_, rocksdb::TransactionDB>,
     ) -> Result<(), EldError>;
 
-    fn is_verified_proof_challenge_failed(&self, challenge_id: &str) -> Result<bool, EldError>;
+    fn is_verified_proof_challenge_failed(
+        &self,
+        challenge_id: &str,
+        challenge_height: i64,
+    ) -> Result<bool, EldError>;
 
     fn put_verified_proof_challenge_failed_with_tx(
         &self,
         challenge_id: &str,
+        challenge_height: i64,
         tx: &Transaction<'_, rocksdb::TransactionDB>,
+    ) -> Result<(), EldError>;
+
+    /// Delete rewarded and failed keys whose challenge height is in `[start, end)`.
+    fn prune_verified_proof_keys_in_height_range(
+        &self,
+        start_height: u64,
+        end_height_exclusive: u64,
     ) -> Result<(), EldError>;
 }
 

@@ -187,17 +187,17 @@ fn verified_proof_submission_claim_is_idempotent_per_sender_and_challenge() {
 fn verified_proof_challenge_rewarded_dedup_persists() {
     let s = create_test_storage();
     assert!(
-        !s.is_verified_proof_challenge_rewarded("challenge-x")
+        !s.is_verified_proof_challenge_rewarded("challenge-x", 20)
             .unwrap()
     );
 
     let tx = s.begin_transaction();
-    s.put_verified_proof_challenge_rewarded_with_tx("challenge-x", &tx)
+    s.put_verified_proof_challenge_rewarded_with_tx("challenge-x", 20, &tx)
         .unwrap();
     tx.commit().unwrap();
 
     assert!(
-        s.is_verified_proof_challenge_rewarded("challenge-x")
+        s.is_verified_proof_challenge_rewarded("challenge-x", 20)
             .unwrap()
     );
 }
@@ -205,16 +205,50 @@ fn verified_proof_challenge_rewarded_dedup_persists() {
 #[test]
 fn verified_proof_challenge_failed_dedup_persists() {
     let s = create_test_storage();
-    assert!(!s.is_verified_proof_challenge_failed("challenge-y").unwrap());
+    assert!(
+        !s.is_verified_proof_challenge_failed("challenge-y", 20)
+            .unwrap()
+    );
 
     let tx = s.begin_transaction();
-    s.put_verified_proof_challenge_failed_with_tx("challenge-y", &tx)
+    s.put_verified_proof_challenge_failed_with_tx("challenge-y", 20, &tx)
         .unwrap();
     tx.commit().unwrap();
 
-    assert!(s.is_verified_proof_challenge_failed("challenge-y").unwrap());
     assert!(
-        !s.is_verified_proof_challenge_rewarded("challenge-y")
+        s.is_verified_proof_challenge_failed("challenge-y", 20)
+            .unwrap()
+    );
+    assert!(
+        !s.is_verified_proof_challenge_rewarded("challenge-y", 20)
+            .unwrap()
+    );
+}
+
+#[test]
+fn verified_proof_keys_prune_only_the_given_height_range() {
+    let s = create_test_storage();
+    let tx = s.begin_transaction();
+    s.put_verified_proof_challenge_rewarded_with_tx("old", 0, &tx)
+        .unwrap();
+    s.put_verified_proof_challenge_rewarded_with_tx("keep", 20, &tx)
+        .unwrap();
+    s.put_verified_proof_challenge_failed_with_tx("old-fail", 10, &tx)
+        .unwrap();
+    s.put_verified_proof_challenge_failed_with_tx("keep-fail", 20, &tx)
+        .unwrap();
+    tx.commit().unwrap();
+
+    s.prune_verified_proof_keys_in_height_range(0, 20).unwrap();
+
+    assert!(!s.is_verified_proof_challenge_rewarded("old", 0).unwrap());
+    assert!(s.is_verified_proof_challenge_rewarded("keep", 20).unwrap());
+    assert!(
+        !s.is_verified_proof_challenge_failed("old-fail", 10)
+            .unwrap()
+    );
+    assert!(
+        s.is_verified_proof_challenge_failed("keep-fail", 20)
             .unwrap()
     );
 }

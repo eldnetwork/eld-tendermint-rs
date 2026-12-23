@@ -1,5 +1,6 @@
 use super::connection::ConsensusConnection;
 use crate::errors::{handle_fatal_eld_error, handle_recoverable_eld_error};
+use crate::storage::rocksdb::verified_proof::verified_proof_prune_heights;
 use crate::storage::traits::ConsensusConnectionStorage;
 use abci::types::*;
 use eld_app_common::address::Address;
@@ -235,6 +236,15 @@ where
                         start_exclusive,
                         end_exclusive, "Pruned epoch records in height range"
                     );
+                }
+                if let Some((start_height, end_height_exclusive)) =
+                    verified_proof_prune_heights(start_exclusive, end_exclusive, blocks_per_epoch)
+                    && let Err(e) = self.storage.prune_verified_proof_keys_in_height_range(
+                        start_height,
+                        end_height_exclusive,
+                    )
+                {
+                    handle_recoverable_eld_error(e);
                 }
             }
 

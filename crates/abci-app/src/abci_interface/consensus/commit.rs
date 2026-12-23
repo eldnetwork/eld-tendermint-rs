@@ -293,16 +293,27 @@ where
         current_state.envelope.pinboard_idx_commit_add.clear();
         current_state.envelope.pinboard_refcount_deltas.clear();
 
-        for challenge_id in current_state.envelope.verified_proof_rewarded_cache.iter() {
-            if let Err(e) = storage.put_verified_proof_challenge_rewarded_with_tx(challenge_id, &tx)
-            {
+        for (challenge_id, challenge_height) in
+            current_state.envelope.verified_proof_rewarded_cache.iter()
+        {
+            if let Err(e) = storage.put_verified_proof_challenge_rewarded_with_tx(
+                challenge_id,
+                *challenge_height,
+                &tx,
+            ) {
                 handle_fatal_eld_error(e);
             }
         }
         current_state.envelope.verified_proof_rewarded_cache.clear();
 
-        for challenge_id in current_state.envelope.failed_proof_counted_cache.iter() {
-            if let Err(e) = storage.put_verified_proof_challenge_failed_with_tx(challenge_id, &tx) {
+        for (challenge_id, challenge_height) in
+            current_state.envelope.failed_proof_counted_cache.iter()
+        {
+            if let Err(e) = storage.put_verified_proof_challenge_failed_with_tx(
+                challenge_id,
+                *challenge_height,
+                &tx,
+            ) {
                 handle_fatal_eld_error(e);
             }
         }

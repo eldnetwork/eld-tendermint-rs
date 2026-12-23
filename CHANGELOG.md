@@ -6,6 +6,10 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Fixed
+
+- Capacity-proof rewarded and failed keys include the challenge height and are deleted in the same EndBlock window as expired epoch records.
+
 ### Added
 
 - `eld-abci-app` crate (`crates/abci-app`): node config, errors/identity/sys_disk/broadcast_log, pagination, storage (RocksDB), app_state (including committed-head CADO lookup), capacity (`CapacityManager`, registration, challenge validation, missing-content tracker, on-ready), indexer (`TransactionIndexer` plus Tendermint RPC sync/prune OS threads and wire types), `abci_interface::{chain_tip, snapshot, info, mempool, content, consensus}` (Snapshot; Info; Mempool; Content; Consensus connection, begin/end/commit/deliver_tx, init_chain, epoch/challenges/rewards, tx processors), `content::channel_rpc` (challenge send / content sync JSON-RPC), and `ContentTempStorage`, ported from `eld-chain` `node_app` with the same public signatures. Pinboard prune/GC workers and consensus/app_state unit tests stay in `eld-node` for now. Vendors Eld-patched `abci-rs` / `tendermint-proto` 0.23.7 for `RestoreAppState`.

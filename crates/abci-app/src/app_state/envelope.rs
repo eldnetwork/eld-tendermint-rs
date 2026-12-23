@@ -26,7 +26,7 @@ use eld_app_common::validator::{
 };
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
-use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::hash::{Hash, Hasher};
 use tracing::{error, info, warn};
 
@@ -49,12 +49,12 @@ pub struct AppStateEnvelope {
     pub pinboard_idx_expiry_add: Vec<(u64, String)>,
     /// Global feed index entries to insert (committed_height, message_id).
     pub pinboard_idx_commit_add: Vec<(u64, String)>,
-    /// VerifiedProof challenge IDs rewarded during the current block (flushed at commit).
+    /// VerifiedProof challenge IDs rewarded during the current block, with challenge height (flushed at commit).
     #[serde(default)]
-    pub verified_proof_rewarded_cache: HashSet<String>,
-    /// VerifiedProof challenge IDs counted as failures during the current block (flushed at commit).
+    pub verified_proof_rewarded_cache: HashMap<String, i64>,
+    /// VerifiedProof challenge IDs counted as failures during the current block, with challenge height (flushed at commit).
     #[serde(default)]
-    pub failed_proof_counted_cache: HashSet<String>,
+    pub failed_proof_counted_cache: HashMap<String, i64>,
     /// Namespace registrations staged during the block (flushed at commit).
     pub namespace_registry_cache: BTreeMap<String, NamespaceRecord>,
     /// Committed namespace registry records keyed by canonical slug.
@@ -145,11 +145,15 @@ impl AppStateEnvelope {
         &self,
         storage: &S,
         challenge_id: &str,
+        challenge_height: i64,
     ) -> Result<bool, EldError> {
-        if self.verified_proof_rewarded_cache.contains(challenge_id) {
+        if self
+            .verified_proof_rewarded_cache
+            .contains_key(challenge_id)
+        {
             return Ok(true);
         }
-        storage.is_verified_proof_challenge_rewarded(challenge_id)
+        storage.is_verified_proof_challenge_rewarded(challenge_id, challenge_height)
     }
 
     /// True when this `challenge_id` was already counted as a failed proof in-block or in committed storage.
@@ -157,11 +161,12 @@ impl AppStateEnvelope {
         &self,
         storage: &S,
         challenge_id: &str,
+        challenge_height: i64,
     ) -> Result<bool, EldError> {
-        if self.failed_proof_counted_cache.contains(challenge_id) {
+        if self.failed_proof_counted_cache.contains_key(challenge_id) {
             return Ok(true);
         }
-        storage.is_verified_proof_challenge_failed(challenge_id)
+        storage.is_verified_proof_challenge_failed(challenge_id, challenge_height)
     }
 
     /// SHA-256 over the same fields as [`Hash`] for this envelope.

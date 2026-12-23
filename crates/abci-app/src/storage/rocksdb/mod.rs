@@ -15,7 +15,7 @@ mod keys;
 mod pinboard;
 mod pinboard_gc;
 mod snapshots;
-mod verified_proof;
+pub(crate) mod verified_proof;
 
 #[cfg(test)]
 mod tests;

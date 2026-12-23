@@ -42,10 +42,11 @@ where
         .as_mut()
         .expect("current_state lock is None");
 
-    match current_state
-        .envelope
-        .is_verified_proof_challenge_rewarded(&*connection.storage, &challenge_id)
-    {
+    match current_state.envelope.is_verified_proof_challenge_rewarded(
+        &*connection.storage,
+        &challenge_id,
+        tx.block_height,
+    ) {
         Ok(true) => {
             let reason =
                 format!("capacity proof rejected: challenge_id already rewarded: {challenge_id}");
@@ -55,10 +56,11 @@ where
         Ok(false) => {}
         Err(err) => return response_deliver_tx_error_validation_failed(err.to_string()),
     }
-    match current_state
-        .envelope
-        .is_verified_proof_challenge_failed(&*connection.storage, &challenge_id)
-    {
+    match current_state.envelope.is_verified_proof_challenge_failed(
+        &*connection.storage,
+        &challenge_id,
+        tx.block_height,
+    ) {
         Ok(true) => {
             let reason = format!(
                 "capacity proof rejected: challenge_id already counted as a failure: {challenge_id}"
@@ -173,7 +175,7 @@ where
     current_state
         .envelope
         .verified_proof_rewarded_cache
-        .insert(challenge_id.clone());
+        .insert(challenge_id.clone(), tx.block_height);
 
     info!(
         challenge_id = %challenge_id,

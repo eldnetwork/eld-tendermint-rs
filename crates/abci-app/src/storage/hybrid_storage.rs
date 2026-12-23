@@ -52,32 +52,57 @@ impl ProtocolConstantsStorage for HybridStorage {
 }
 
 impl VerifiedProofRewardDedupStorage for HybridStorage {
-    fn is_verified_proof_challenge_rewarded(&self, challenge_id: &str) -> Result<bool, EldError> {
+    fn is_verified_proof_challenge_rewarded(
+        &self,
+        challenge_id: &str,
+        challenge_height: i64,
+    ) -> Result<bool, EldError> {
         self.rocks_db
-            .is_verified_proof_challenge_rewarded(challenge_id)
+            .is_verified_proof_challenge_rewarded(challenge_id, challenge_height)
     }
 
     fn put_verified_proof_challenge_rewarded_with_tx(
         &self,
         challenge_id: &str,
+        challenge_height: i64,
         tx: &Transaction<'_, rocksdb::TransactionDB>,
     ) -> Result<(), EldError> {
-        self.rocks_db
-            .put_verified_proof_challenge_rewarded_with_tx(challenge_id, tx)
+        self.rocks_db.put_verified_proof_challenge_rewarded_with_tx(
+            challenge_id,
+            challenge_height,
+            tx,
+        )
     }
 
-    fn is_verified_proof_challenge_failed(&self, challenge_id: &str) -> Result<bool, EldError> {
+    fn is_verified_proof_challenge_failed(
+        &self,
+        challenge_id: &str,
+        challenge_height: i64,
+    ) -> Result<bool, EldError> {
         self.rocks_db
-            .is_verified_proof_challenge_failed(challenge_id)
+            .is_verified_proof_challenge_failed(challenge_id, challenge_height)
     }
 
     fn put_verified_proof_challenge_failed_with_tx(
         &self,
         challenge_id: &str,
+        challenge_height: i64,
         tx: &Transaction<'_, rocksdb::TransactionDB>,
     ) -> Result<(), EldError> {
+        self.rocks_db.put_verified_proof_challenge_failed_with_tx(
+            challenge_id,
+            challenge_height,
+            tx,
+        )
+    }
+
+    fn prune_verified_proof_keys_in_height_range(
+        &self,
+        start_height: u64,
+        end_height_exclusive: u64,
+    ) -> Result<(), EldError> {
         self.rocks_db
-            .put_verified_proof_challenge_failed_with_tx(challenge_id, tx)
+            .prune_verified_proof_keys_in_height_range(start_height, end_height_exclusive)
     }
 }
 
