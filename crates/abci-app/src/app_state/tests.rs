@@ -28,15 +28,6 @@ fn persist_cado(storage: &impl CADOStorage, path: CadoPath, cado: CadoBody) {
 struct MockStorage;
 
 impl CADOStorage for MockStorage {
-    fn put_cado_data(
-        &self,
-        _path: CadoPath,
-        _cado_data: Vec<u8>,
-        _metadata: CADOMetadata,
-    ) -> Result<(), EldError> {
-        Ok(())
-    }
-
     fn put_cado_map(&self, _path: CadoPath, _mapping: CADOMap) -> Result<(), EldError> {
         Ok(())
     }

@@ -1,5 +1,5 @@
 use crate::storage::traits::{CADOStorage, EpochRecordListOrder, cado_count_not_supported};
-use eld_app_common::cado::{CADOMap, CADOMetadata, CadoBody, CadoPath, CadoType};
+use eld_app_common::cado::{CADOMap, CadoBody, CadoPath, CadoType};
 use eld_app_common::error::EldError;
 use eld_app_common::validator::EpochRecord;
 use rocksdb::Transaction;
@@ -15,14 +15,6 @@ mod prefix;
 mod put;
 
 impl CADOStorage for RocksDBStorage {
-    fn put_cado_data(
-        &self,
-        path: CadoPath,
-        cado_data: Vec<u8>,
-        metadata: CADOMetadata,
-    ) -> Result<(), EldError> {
-        self.put_cado_data(path, cado_data, metadata)
-    }
     fn put_cado_map(&self, path: CadoPath, mapping: CADOMap) -> Result<(), EldError> {
         self.put_cado_map(path, mapping)
     }

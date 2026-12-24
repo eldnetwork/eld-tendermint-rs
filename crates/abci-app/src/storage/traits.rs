@@ -2,9 +2,7 @@ use crate::app_state::AppState;
 use crate::indexer::{IndexedEvent, IndexedTransaction, TransactionStatus};
 use bincode;
 use eld_app_common::address::Address;
-use eld_app_common::cado::{
-    CADOMap, CADOMetadata, CadoBody, CadoPath, CadoType, DeserializableBin,
-};
+use eld_app_common::cado::{CADOMap, CadoBody, CadoPath, CadoType, DeserializableBin};
 use eld_app_common::error::EldError;
 use eld_app_common::pinboard::PinboardMessageMetadata;
 use eld_app_common::protocol_constants::ProtocolConstants;
@@ -158,12 +156,6 @@ pub trait SnapshotStorageTestExt: SnapshotStorage {
 /// individual required methods as unused; they are still part of the storage contract.
 #[allow(dead_code)]
 pub trait CADOStorage: Send + Sync + 'static {
-    fn put_cado_data(
-        &self,
-        path: CadoPath,
-        cado_data: Vec<u8>,
-        metadata: CADOMetadata,
-    ) -> Result<(), EldError>;
     fn put_cado_map(&self, path: CadoPath, mapping: CADOMap) -> Result<(), EldError>;
     fn get_cado_by_path(&self, path: CadoPath) -> Result<Option<CadoBody>, EldError>;
 

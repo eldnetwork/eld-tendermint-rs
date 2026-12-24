@@ -1066,14 +1066,16 @@ fn test_cado_path_validation_security() {
 fn test_cado_path_validation_in_storage_functions() {
     let storage = create_test_storage();
 
-    // Test put_cado_data with reserved scope path
+    // Test put_cadotype_by_path_with_tx with reserved scope path
     let malicious_path =
         CadoPath::parse(&format!("/{SCOPE_REJECTED_SYSTEM}/account/{TEST_ADDR_20}")).unwrap();
     let metadata = CADOMetadata::new(
         CadoType::Account,
         "0x1234567890123456789012345678901234567890",
     );
-    let result = storage.put_cado_data(malicious_path, vec![1, 2, 3], metadata);
+    let cado = CadoBody::immutable(vec![1, 2, 3], metadata);
+    let tx = storage.begin_transaction();
+    let result = storage.put_cadotype_by_path_with_tx(malicious_path, cado, &tx);
     assert!(result.is_err());
 
     // Test get_cado_by_path with reserved scope path
@@ -1098,9 +1100,11 @@ fn test_snapshot_operations_with_corrupted_data() {
         CadoPath::parse(&format!("{PATH_PREFIX_SNAPSHOT_METADATA}{TEST_HASH_DEAD}")).unwrap();
     let corrupted_data = vec![0xde, 0xad, 0xbe, 0xef, 0x00, 0x01]; // Not valid bincode
     let corrupted_meta = CADOMetadata::new(CadoType::SnapshotMetadata, "system");
-    storage
-        .put_cado_data(corrupted_path, corrupted_data, corrupted_meta)
-        .unwrap();
+    put_test_cado(
+        &storage,
+        corrupted_path,
+        CadoBody::immutable(corrupted_data, corrupted_meta),
+    );
 
     // list_snapshots should not panic and should return the valid snapshot
     let snapshots = storage.list_snapshots(10).unwrap();
