@@ -16,14 +16,18 @@ use eld_app_common::namespace::{NamespaceRecord, slug_to_namespace_cadopath};
 use eld_app_common::nonce::Nonce;
 use rocksdb::Transaction;
 
+fn persist_cado(storage: &impl CADOStorage, path: CadoPath, cado: CadoBody) {
+    let tx = storage.begin_transaction();
+    storage
+        .put_cado_type_with_tx(path, cado, &tx)
+        .expect("persist cado");
+    tx.commit().expect("commit cado");
+}
+
 // Simple mock storage for testing
 struct MockStorage;
 
 impl CADOStorage for MockStorage {
-    fn put_cado_type(&self, _path: CadoPath, _cado_type: CadoBody) -> Result<(), EldError> {
-        Ok(())
-    }
-
     fn put_cado_data(
         &self,
         _path: CadoPath,
@@ -110,16 +114,6 @@ impl CADOStorage for MockStorage {
         &self,
         _path: CadoPath,
         _cado_type: CadoBody,
-        _tx: &Transaction<'_, rocksdb::TransactionDB>,
-    ) -> Result<(), EldError> {
-        Ok(())
-    }
-
-    fn put_cado_data_with_tx(
-        &self,
-        _path: CadoPath,
-        _cado_data: Vec<u8>,
-        _metadata: CADOMetadata,
         _tx: &Transaction<'_, rocksdb::TransactionDB>,
     ) -> Result<(), EldError> {
         Ok(())
@@ -237,9 +231,7 @@ fn has_persisted_app_state_tip_detects_latest_app_state_tip_in_path_index() {
     let cado = CadoBody::immutable(serialized, metadata);
     let latest_path = latest_app_state_tip_path().clone();
 
-    storage
-        .put_cado_type(latest_path.clone(), cado)
-        .expect("persist AppStateTip");
+    persist_cado(&storage, latest_path.clone(), cado);
 
     assert!(
         storage
@@ -297,20 +289,21 @@ fn initialize_with_data_restores_committed_cado_objects_from_app_state_snapshot(
         bincode::serialize(&app_state_tip).expect("serialize app state tip"),
         CADOMetadata::new(CadoType::AppStateTip, "system"),
     );
-    storage
-        .put_cado_type(latest_app_state_tip_path().clone(), app_state_tip_cado)
-        .expect("persist app state tip");
+    persist_cado(
+        &storage,
+        latest_app_state_tip_path().clone(),
+        app_state_tip_cado,
+    );
 
     let app_state_snapshot = AppStateSnapshot::new(&original).expect("snapshot");
     let app_state_snapshot_path = latest_app_state_snapshot_path().clone();
-    storage
-        .put_cado_type(
-            app_state_snapshot_path,
-            app_state_snapshot
-                .to_cado()
-                .expect("app state snapshot to cado"),
-        )
-        .expect("persist app state snapshot");
+    persist_cado(
+        &storage,
+        app_state_snapshot_path,
+        app_state_snapshot
+            .to_cado()
+            .expect("app state snapshot to cado"),
+    );
 
     let mut restored = AppState::default();
     restored
@@ -366,15 +359,14 @@ fn initialize_with_data_strips_infrastructure_from_app_state_snapshot() {
         cado_root_hash: original.envelope.state_trie.root_hash(),
         app_hash: original.app_hash().bytes().expect("app hash"),
     };
-    storage
-        .put_cado_type(
-            latest_app_state_tip_path().clone(),
-            CadoBody::immutable(
-                bincode::serialize(&app_state_tip).expect("serialize app state tip"),
-                CADOMetadata::new(CadoType::AppStateTip, "system"),
-            ),
-        )
-        .expect("persist app state tip");
+    persist_cado(
+        &storage,
+        latest_app_state_tip_path().clone(),
+        CadoBody::immutable(
+            bincode::serialize(&app_state_tip).expect("serialize app state tip"),
+            CADOMetadata::new(CadoType::AppStateTip, "system"),
+        ),
+    );
 
     let mut app_state_snapshot = AppStateSnapshot::new(&original).expect("snapshot");
     let infra_path = latest_app_state_snapshot_path().clone();
@@ -385,14 +377,13 @@ fn initialize_with_data_strips_infrastructure_from_app_state_snapshot() {
             CADOMetadata::new(CadoType::AppStateSnapshot, "system"),
         ),
     );
-    storage
-        .put_cado_type(
-            latest_app_state_snapshot_path().clone(),
-            app_state_snapshot
-                .to_cado()
-                .expect("app state snapshot cado"),
-        )
-        .expect("persist polluted app state snapshot");
+    persist_cado(
+        &storage,
+        latest_app_state_snapshot_path().clone(),
+        app_state_snapshot
+            .to_cado()
+            .expect("app state snapshot cado"),
+    );
 
     let mut restored = AppState::default();
     restored
@@ -459,20 +450,21 @@ async fn app_state_snapshot_roundtrip_via_abci_payload_restores_original_state()
         bincode::serialize(&app_state_tip).expect("serialize app state tip"),
         CADOMetadata::new(CadoType::AppStateTip, "system"),
     );
-    src_storage
-        .put_cado_type(latest_app_state_tip_path().clone(), app_state_tip_cado)
-        .expect("persist app state tip");
+    persist_cado(
+        &src_storage,
+        latest_app_state_tip_path().clone(),
+        app_state_tip_cado,
+    );
 
     let app_state_snapshot = AppStateSnapshot::new(&original).expect("snapshot");
     let app_state_snapshot_path = latest_app_state_snapshot_path().clone();
-    src_storage
-        .put_cado_type(
-            app_state_snapshot_path,
-            app_state_snapshot
-                .to_cado()
-                .expect("app state snapshot to cado"),
-        )
-        .expect("persist app state snapshot");
+    persist_cado(
+        &src_storage,
+        app_state_snapshot_path,
+        app_state_snapshot
+            .to_cado()
+            .expect("app state snapshot to cado"),
+    );
 
     let manager = SnapshotManager::new(src_rocksdb.clone());
     manager
@@ -514,22 +506,20 @@ async fn app_state_snapshot_roundtrip_via_abci_payload_restores_original_state()
         bincode::serialize(&restored_app_state_tip).expect("serialize restored app state tip"),
         CADOMetadata::new(CadoType::AppStateTip, "system"),
     );
-    restore_storage
-        .put_cado_type(
-            latest_app_state_tip_path().clone(),
-            restore_app_state_tip_cado,
-        )
-        .expect("persist restored app state tip");
+    persist_cado(
+        &restore_storage,
+        latest_app_state_tip_path().clone(),
+        restore_app_state_tip_cado,
+    );
 
-    restore_storage
-        .put_cado_type(
-            latest_app_state_snapshot_path().clone(),
-            decoded
-                .app_state_snapshot
-                .to_cado()
-                .expect("restored app state snapshot to cado"),
-        )
-        .expect("persist restored app state snapshot");
+    persist_cado(
+        &restore_storage,
+        latest_app_state_snapshot_path().clone(),
+        decoded
+            .app_state_snapshot
+            .to_cado()
+            .expect("restored app state snapshot to cado"),
+    );
 
     let mut restored = AppState::default();
     restored
@@ -582,9 +572,7 @@ fn get_account_from_cado_prefers_committed_cache_before_db() {
         bincode::serialize(&db_account).expect("serialize db account"),
         CADOMetadata::new(CadoType::Account, address.hex_with_prefix()),
     );
-    storage
-        .put_cado_type(path.clone(), db_cado)
-        .expect("put db account");
+    persist_cado(&storage, path.clone(), db_cado);
 
     let committed_account = Account::new(
         address,
@@ -624,9 +612,7 @@ fn get_cado_instance_falls_back_to_db_when_missing_in_caches() {
         bincode::serialize(&db_account).expect("serialize db account"),
         CADOMetadata::new(CadoType::Account, address.hex_with_prefix()),
     );
-    storage
-        .put_cado_type(path.clone(), db_cado)
-        .expect("put db account");
+    persist_cado(&storage, path.clone(), db_cado);
 
     let got = envelope
         .get_cado_instance::<Account>(&storage, &path)
@@ -843,9 +829,7 @@ fn prune_data_between_deletes_expired_epoch_cados_from_storage() {
             record.serialize_bin().expect("serialize"),
             CADOMetadata::new(CadoType::EpochRecord, epoch.to_string()),
         );
-        storage
-            .put_cado_type(epoch_path(epoch), cado.clone())
-            .expect("put epoch");
+        persist_cado(&storage, epoch_path(epoch), cado.clone());
         cado
     };
 
@@ -863,9 +847,7 @@ fn prune_data_between_deletes_expired_epoch_cados_from_storage() {
     }
     let latest = latest_epoch_record_path();
     let latest_cado = put_epoch(2);
-    storage
-        .put_cado_type(latest.clone(), latest_cado)
-        .expect("put latest");
+    persist_cado(&storage, latest.clone(), latest_cado);
 
     envelope
         .prune_data_between(1, 26, 10, &storage)

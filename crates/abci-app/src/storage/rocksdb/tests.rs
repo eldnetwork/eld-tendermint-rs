@@ -22,6 +22,14 @@ fn create_test_storage() -> RocksDBStorage {
     RocksDBStorage::new(temp_dir.path()).unwrap()
 }
 
+fn put_test_cado(storage: &RocksDBStorage, path: CadoPath, cado: CadoBody) {
+    let tx = storage.begin_transaction();
+    storage
+        .put_cadotype_by_path_with_tx(path, cado, &tx)
+        .expect("put cado");
+    tx.commit().expect("commit cado");
+}
+
 fn test_snapshot_metadata(
     height: i64,
     chunk_count: u32,
@@ -80,13 +88,8 @@ fn put_test_epoch_record(storage: &RocksDBStorage, epoch: i64) {
         bytes,
         CADOMetadata::new(CadoType::EpochRecord, epoch.to_string()),
     );
-    storage
-        .put_cado_type(path, cado.clone())
-        .expect("put epoch");
-
-    storage
-        .put_cado_type(latest_epoch_record_path().clone(), cado)
-        .expect("put latest");
+    put_test_cado(storage, path, cado.clone());
+    put_test_cado(storage, latest_epoch_record_path().clone(), cado);
 }
 
 #[test]
@@ -801,7 +804,7 @@ fn test_secure_prefix_query_paths() {
             vec![1, 2, 3],
             CADOMetadata::new(CadoType::CadoMap, "test_owner"),
         );
-        storage.put_cado_type(path, cado_type).unwrap();
+        put_test_cado(&storage, path, cado_type);
     }
 
     // Test secure prefix query with default options
@@ -829,7 +832,7 @@ fn test_secure_prefix_query_cados() {
         vec![1, 2, 3, 4, 5], // Unique data
         CADOMetadata::new(CadoType::CadoMap, "test_owner"),
     );
-    storage.put_cado_type(path, cado_type).unwrap();
+    put_test_cado(&storage, path, cado_type);
 
     // Test secure prefix query
     let options = PrefixQueryOptions::default();
@@ -858,7 +861,7 @@ fn test_pagination() {
             vec![i as u8],
             CADOMetadata::new(CadoType::CadoMap, "test_owner"),
         );
-        storage.put_cado_type(path, cado_type).unwrap();
+        put_test_cado(&storage, path, cado_type);
     }
 
     // Test first page (10 items per page)
@@ -921,7 +924,7 @@ fn test_memory_limits() {
         large_data,
         CADOMetadata::new(CadoType::CadoMap, "test_owner"),
     );
-    storage.put_cado_type(path, cado_type).unwrap();
+    put_test_cado(&storage, path, cado_type);
 
     // Test with very low memory limit
     let options = PrefixQueryOptions::with_limits(
@@ -948,7 +951,7 @@ fn test_result_limits() {
             vec![i as u8],
             CADOMetadata::new(CadoType::CadoMap, "test_owner"),
         );
-        storage.put_cado_type(path, cado_type).unwrap();
+        put_test_cado(&storage, path, cado_type);
     }
 
     // Test with low result limit
@@ -1077,17 +1080,6 @@ fn test_cado_path_validation_in_storage_functions() {
     let malicious_path2 =
         CadoPath::parse(&format!("/{SCOPE_REJECTED_SYSTEM}/account/{TEST_ADDR_20}")).unwrap();
     let result = storage.get_cado_by_path(malicious_path2);
-    assert!(result.is_err());
-
-    // Test put_cado_data_with_tx with reserved scope path
-    let malicious_path3 =
-        CadoPath::parse(&format!("/{SCOPE_REJECTED_SYSTEM}/account/{TEST_ADDR_20}")).unwrap();
-    let tx = storage.begin_transaction();
-    let metadata = CADOMetadata::new(
-        CadoType::Account,
-        "0x1234567890123456789012345678901234567890",
-    );
-    let result = storage.put_cado_data_with_tx(malicious_path3, vec![1, 2, 3], metadata, &tx);
     assert!(result.is_err());
 }
 
@@ -1486,17 +1478,19 @@ fn test_all_cado_operations_validation() {
     assert!(storage.get_cado_map(malicious_path.clone()).is_err());
     assert!(storage.get_cado_map(valid_path.clone()).is_ok());
 
-    // Test put_cado_type
+    // Test put_cadotype_by_path_with_tx
+    let tx = storage.begin_transaction();
     assert!(
         storage
-            .put_cado_type(malicious_path.clone(), cado_type.clone())
+            .put_cadotype_by_path_with_tx(malicious_path.clone(), cado_type.clone(), &tx)
             .is_err()
     );
     assert!(
         storage
-            .put_cado_type(valid_path.clone(), cado_type.clone())
+            .put_cadotype_by_path_with_tx(valid_path.clone(), cado_type.clone(), &tx)
             .is_ok()
     );
+    tx.commit().unwrap();
 
     // Test delete_cado (requires valid signature, but path validation should happen first)
     assert!(
@@ -2165,7 +2159,7 @@ fn missing_account_count_meta_is_zero() {
         vec![1, 2, 3],
         CADOMetadata::new(CadoType::Account, TEST_ADDR_20),
     );
-    storage.put_cado_type(path, cado).expect("put account");
+    put_test_cado(&storage, path, cado);
 
     assert_eq!(
         storage.get_cado_count(CadoType::Account).expect("missing"),

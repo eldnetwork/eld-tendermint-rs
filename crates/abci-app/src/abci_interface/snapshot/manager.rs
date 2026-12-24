@@ -665,9 +665,11 @@ mod tests {
             bincode::serialize(&tip).expect("serialize tip"),
             CADOMetadata::new(CadoType::AppStateTip, "system"),
         );
+        let tx = storage.begin_transaction();
         storage
-            .put_cado_type(latest_app_state_tip_path().clone(), tip_cado)
+            .put_cado_type_with_tx(latest_app_state_tip_path().clone(), tip_cado, &tx)
             .expect("persist tip");
+        tx.commit().expect("commit tip");
 
         let snapshot = AppStateSnapshot {
             block_height: height,
@@ -684,12 +686,15 @@ mod tests {
             active_capacity_validator: None,
             frontier: 0,
         };
+        let tx = storage.begin_transaction();
         storage
-            .put_cado_type(
+            .put_cado_type_with_tx(
                 latest_app_state_snapshot_path().clone(),
                 snapshot.to_cado().expect("snapshot to cado"),
+                &tx,
             )
             .expect("persist app state snapshot");
+        tx.commit().expect("commit app state snapshot");
     }
 
     #[tokio::test]

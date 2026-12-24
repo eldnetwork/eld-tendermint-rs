@@ -15,9 +15,6 @@ mod prefix;
 mod put;
 
 impl CADOStorage for RocksDBStorage {
-    fn put_cado_type(&self, path: CadoPath, cado_type: CadoBody) -> Result<(), EldError> {
-        self.put_cado_type(path, cado_type)
-    }
     fn put_cado_data(
         &self,
         path: CadoPath,
@@ -98,15 +95,6 @@ impl CADOStorage for RocksDBStorage {
         tx: &Transaction<'_, rocksdb::TransactionDB>,
     ) -> Result<(), EldError> {
         self.put_cadotype_by_path_with_tx(path, cado_type, tx)
-    }
-    fn put_cado_data_with_tx(
-        &self,
-        path: CadoPath,
-        cado_data: Vec<u8>,
-        metadata: CADOMetadata,
-        tx: &Transaction<'_, rocksdb::TransactionDB>,
-    ) -> Result<(), EldError> {
-        self.put_cado_data_with_tx(path, cado_data, metadata, tx)
     }
     fn delete_cado_with_tx(
         &self,

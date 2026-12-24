@@ -50,7 +50,7 @@ impl AppState {
 
     /// True when RocksDB has a committed `AppStateTip` at the fixed `LATEST` path.
     ///
-    /// `Commit` persists `AppStateTip` via `put_cado_type` (path_index), not `cado_map`.
+    /// `Commit` persists `AppStateTip` via `put_cado_type_with_tx` (path_index), not `cado_map`.
     pub fn has_persisted_app_state_tip(storage: &impl CADOStorage) -> Result<bool, EldError> {
         Ok(storage
             .get_cado_by_path(latest_app_state_tip_path().clone())?

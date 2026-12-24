@@ -461,9 +461,11 @@ mod tests {
         );
         let path =
             CadoPath::new(CadoType::Account, CadoPathKey::Address(sender)).expect("account path");
+        let tx = rocksdb_storage.begin_transaction();
         rocksdb_storage
-            .put_cado_type(path, cado)
+            .put_cadotype_by_path_with_tx(path, cado, &tx)
             .expect("persist account to db");
+        tx.commit().expect("commit account");
 
         let recipient = Address::parse_hex_str("0xabcdef1234567890abcdef1234567890abcdef12")
             .expect("recipient");

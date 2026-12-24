@@ -158,7 +158,6 @@ pub trait SnapshotStorageTestExt: SnapshotStorage {
 /// individual required methods as unused; they are still part of the storage contract.
 #[allow(dead_code)]
 pub trait CADOStorage: Send + Sync + 'static {
-    fn put_cado_type(&self, path: CadoPath, cado_type: CadoBody) -> Result<(), EldError>;
     fn put_cado_data(
         &self,
         path: CadoPath,
@@ -226,13 +225,6 @@ pub trait CADOStorage: Send + Sync + 'static {
         &self,
         path: CadoPath,
         cado_type: CadoBody,
-        tx: &Transaction<'_, rocksdb::TransactionDB>,
-    ) -> Result<(), EldError>;
-    fn put_cado_data_with_tx(
-        &self,
-        path: CadoPath,
-        cado_data: Vec<u8>,
-        metadata: CADOMetadata,
         tx: &Transaction<'_, rocksdb::TransactionDB>,
     ) -> Result<(), EldError>;
     fn delete_cado_with_tx(
