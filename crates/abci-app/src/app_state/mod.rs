@@ -6,11 +6,15 @@ pub mod live_pins;
 pub mod nibbles;
 pub mod state_trie;
 
+mod accounts;
 mod app;
 mod app_hash;
 mod cado_hash;
 mod envelope;
 mod tip;
+
+#[allow(unused_imports)]
+pub use accounts::{create_account, put_account, update_account};
 
 pub use app::{AppState, lookup_cado_by_path_excluding_current_cache};
 pub use app_hash::AppHash;

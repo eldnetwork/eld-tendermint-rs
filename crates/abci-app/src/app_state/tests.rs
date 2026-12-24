@@ -5,7 +5,7 @@ use crate::abci_interface::snapshot::codec::deserialize_abci_snapshot;
 use crate::app_state::app_state_snapshot::AppStateSnapshot;
 use crate::storage::hybrid_storage::HybridStorage;
 use crate::storage::rocksdb::RocksDBStorage;
-use crate::storage::traits::CADOStorage;
+use crate::storage::traits::{CADOStorage, cado_count_not_supported};
 use eld_app_common::account::Account;
 use eld_app_common::address::Address;
 use eld_app_common::cado::{CADOMap, CADOMetadata, CadoBody, CadoPath, CadoPathKey, CadoType};
@@ -144,6 +144,32 @@ impl CADOStorage for MockStorage {
         _tx: &Transaction<'_, rocksdb::TransactionDB>,
     ) -> Result<(), EldError> {
         Ok(())
+    }
+
+    fn get_cado_count(&self, cado_type: CadoType) -> Result<u64, EldError> {
+        match cado_type {
+            CadoType::Account => Ok(0),
+            _ => Err(cado_count_not_supported(cado_type)),
+        }
+    }
+
+    fn put_cado_count(&self, cado_type: CadoType, _count: u64) -> Result<(), EldError> {
+        match cado_type {
+            CadoType::Account => Ok(()),
+            _ => Err(cado_count_not_supported(cado_type)),
+        }
+    }
+
+    fn put_cado_count_with_tx(
+        &self,
+        cado_type: CadoType,
+        _count: u64,
+        _tx: &Transaction<'_, rocksdb::TransactionDB>,
+    ) -> Result<(), EldError> {
+        match cado_type {
+            CadoType::Account => Ok(()),
+            _ => Err(cado_count_not_supported(cado_type)),
+        }
     }
 }
 

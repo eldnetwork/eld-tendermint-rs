@@ -7,6 +7,7 @@ use std::path::Path;
 use std::sync::Mutex;
 use tracing::info;
 
+mod account_count;
 mod admin;
 mod cado;
 mod column_families;

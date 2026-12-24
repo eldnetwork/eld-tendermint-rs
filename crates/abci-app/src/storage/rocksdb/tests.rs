@@ -1,7 +1,7 @@
 use super::RocksDBStorage;
 use crate::pagination::{PaginationParams, PrefixQueryOptions};
 use crate::storage::traits::{
-    EpochRecordListOrder, PinboardGlobalFeedOrder, PinboardStorage, SnapshotChunk,
+    CADOStorage, EpochRecordListOrder, PinboardGlobalFeedOrder, PinboardStorage, SnapshotChunk,
     SnapshotMetadata, SnapshotStorage, SnapshotStorageTestExt,
 };
 use eld_app_common::address::Address;
@@ -2155,4 +2155,31 @@ fn prune_indexed_data_between_deletes_epochs_inside_the_window() {
             .unwrap()
             .is_some()
     );
+}
+
+#[test]
+fn missing_account_count_meta_is_zero() {
+    let storage = create_test_storage();
+    let path = CadoPath::parse(&format!("{PATH_PREFIX_ACCOUNT}{TEST_ADDR_20}")).unwrap();
+    let cado = CadoBody::mutable_new(
+        vec![1, 2, 3],
+        CADOMetadata::new(CadoType::Account, TEST_ADDR_20),
+    );
+    storage.put_cado_type(path, cado).expect("put account");
+
+    assert_eq!(
+        storage.get_cado_count(CadoType::Account).expect("missing"),
+        0
+    );
+    storage
+        .put_cado_count(CadoType::Account, 1)
+        .expect("put count");
+    assert_eq!(
+        storage.get_cado_count(CadoType::Account).expect("stored"),
+        1
+    );
+    let err = storage
+        .get_cado_count(CadoType::Namespace)
+        .expect_err("unsupported");
+    assert!(err.to_string().contains("not supported"));
 }

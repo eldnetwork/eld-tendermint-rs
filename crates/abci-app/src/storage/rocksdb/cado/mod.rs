@@ -1,5 +1,5 @@
-use crate::storage::traits::{CADOStorage, EpochRecordListOrder};
-use eld_app_common::cado::{CADOMap, CADOMetadata, CadoBody, CadoPath};
+use crate::storage::traits::{CADOStorage, EpochRecordListOrder, cado_count_not_supported};
+use eld_app_common::cado::{CADOMap, CADOMetadata, CadoBody, CadoPath, CadoType};
 use eld_app_common::error::EldError;
 use eld_app_common::validator::EpochRecord;
 use rocksdb::Transaction;
@@ -126,5 +126,31 @@ impl CADOStorage for RocksDBStorage {
         tx: &Transaction<'_, rocksdb::TransactionDB>,
     ) -> Result<(), EldError> {
         self.put_cado_map_with_tx(path, mapping, tx)
+    }
+
+    fn get_cado_count(&self, cado_type: CadoType) -> Result<u64, EldError> {
+        match cado_type {
+            CadoType::Account => self.get_account_count(),
+            _ => Err(cado_count_not_supported(cado_type)),
+        }
+    }
+
+    fn put_cado_count(&self, cado_type: CadoType, count: u64) -> Result<(), EldError> {
+        match cado_type {
+            CadoType::Account => self.put_account_count(count),
+            _ => Err(cado_count_not_supported(cado_type)),
+        }
+    }
+
+    fn put_cado_count_with_tx(
+        &self,
+        cado_type: CadoType,
+        count: u64,
+        tx: &Transaction<'_, rocksdb::TransactionDB>,
+    ) -> Result<(), EldError> {
+        match cado_type {
+            CadoType::Account => self.put_account_count_with_tx(count, tx),
+            _ => Err(cado_count_not_supported(cado_type)),
+        }
     }
 }

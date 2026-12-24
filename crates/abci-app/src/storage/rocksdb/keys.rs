@@ -16,6 +16,9 @@ pub(super) const INDEXED_TRANSACTIONS_PRIMARY_TOTAL_COUNT_KEY: &[u8] =
 pub(super) const VERIFIED_PROOF_GLOBAL_REWARDS_COUNT_KEY: &[u8] =
     b"_meta:verified_proof_global_rewards_count";
 
+/// Little-endian `u64` count of committed wallet accounts (`/@eld/account/...`).
+pub(super) const ACCOUNT_COUNT_KEY: &[u8] = b"_meta:account_count";
+
 /// Placeholder value for RocksDB keys where only existence matters (dedup markers).
 pub(super) const DUMMY_ROCKSDB_PAYLOAD: &[u8] = b"1";
 

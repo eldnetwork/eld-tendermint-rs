@@ -4,10 +4,10 @@ use crate::storage::traits::{
     CADOStorage, ConsensusConnectionStorage, PinboardGcMetrics, PinboardGlobalFeedOrder,
     PinboardQueryStorage, PinboardStorage, ProtocolConstantsStorage, SnapshotChunk,
     SnapshotMetadata, SnapshotStorage, VerifiedProofRewardDedupStorage,
-    VerifiedProofSubmissionClaimStorage,
+    VerifiedProofSubmissionClaimStorage, cado_count_not_supported,
 };
 use eld_app_common::account::Account;
-use eld_app_common::cado::{CADOMap, CADOMetadata, CadoBody, CadoPath};
+use eld_app_common::cado::{CADOMap, CADOMetadata, CadoBody, CadoPath, CadoType};
 use eld_app_common::error::EldError;
 use eld_app_common::pinboard::PinboardMessageMetadata;
 use eld_app_common::protocol_constants::ProtocolConstants;
@@ -479,6 +479,32 @@ impl CADOStorage for HybridStorage {
         tx: &Transaction<'_, rocksdb::TransactionDB>,
     ) -> Result<(), EldError> {
         self.rocks_db.put_cado_map_with_tx(path, mapping, tx)
+    }
+
+    fn get_cado_count(&self, cado_type: CadoType) -> Result<u64, EldError> {
+        match cado_type {
+            CadoType::Account => self.rocks_db.get_account_count(),
+            _ => Err(cado_count_not_supported(cado_type)),
+        }
+    }
+
+    fn put_cado_count(&self, cado_type: CadoType, count: u64) -> Result<(), EldError> {
+        match cado_type {
+            CadoType::Account => self.rocks_db.put_account_count(count),
+            _ => Err(cado_count_not_supported(cado_type)),
+        }
+    }
+
+    fn put_cado_count_with_tx(
+        &self,
+        cado_type: CadoType,
+        count: u64,
+        tx: &Transaction<'_, rocksdb::TransactionDB>,
+    ) -> Result<(), EldError> {
+        match cado_type {
+            CadoType::Account => self.rocks_db.put_account_count_with_tx(count, tx),
+            _ => Err(cado_count_not_supported(cado_type)),
+        }
     }
 }
 

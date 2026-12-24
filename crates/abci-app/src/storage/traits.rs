@@ -2,7 +2,9 @@ use crate::app_state::AppState;
 use crate::indexer::{IndexedEvent, IndexedTransaction, TransactionStatus};
 use bincode;
 use eld_app_common::address::Address;
-use eld_app_common::cado::{CADOMap, CADOMetadata, CadoBody, CadoPath, DeserializableBin};
+use eld_app_common::cado::{
+    CADOMap, CADOMetadata, CadoBody, CadoPath, CadoType, DeserializableBin,
+};
 use eld_app_common::error::EldError;
 use eld_app_common::pinboard::PinboardMessageMetadata;
 use eld_app_common::protocol_constants::ProtocolConstants;
@@ -248,6 +250,23 @@ pub trait CADOStorage: Send + Sync + 'static {
         mapping: CADOMap,
         tx: &Transaction<'_, rocksdb::TransactionDB>,
     ) -> Result<(), EldError>;
+
+    /// Committed count for `cado_type`. Missing meta is treated as zero.
+    /// Only [`CadoType::Account`] is supported.
+    fn get_cado_count(&self, cado_type: CadoType) -> Result<u64, EldError>;
+    fn put_cado_count(&self, cado_type: CadoType, count: u64) -> Result<(), EldError>;
+    fn put_cado_count_with_tx(
+        &self,
+        cado_type: CadoType,
+        count: u64,
+        tx: &Transaction<'_, rocksdb::TransactionDB>,
+    ) -> Result<(), EldError>;
+}
+
+pub(crate) fn cado_count_not_supported(cado_type: CadoType) -> EldError {
+    EldError::BasicValidationError {
+        details: format!("cado count not supported for {cado_type}"),
+    }
 }
 
 /// Transaction-aware pinboard storage operations (written during consensus commit).
