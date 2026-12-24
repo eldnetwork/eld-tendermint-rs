@@ -13,6 +13,9 @@ pub mod protocol {
     /// Legacy per-block subsidy. This node does not mint it.
     /// Account credits come from a delivered `VerifiedProof`.
     pub const BLOCK_REWARD: u128 = 10;
+
+    /// Maximum number of wallet accounts (`/@eld/account/...`) that can exist on chain.
+    pub const MAX_ACCOUNTS: u64 = 1_000_000;
 }
 
 /// Pinboard upload chunking. Post TTL comes from genesis protocol constants.
