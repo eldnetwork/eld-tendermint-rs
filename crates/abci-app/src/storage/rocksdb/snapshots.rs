@@ -24,11 +24,16 @@ impl SnapshotStorage for RocksDBStorage {
             operation: "serialize_snapshot_metadata".to_string(),
             details: format!("Failed to serialize SnapshotMetadata: {e}"),
         })?;
-        self.put_cado_data(
-            path,
+        let cado = CadoBody::immutable(
             data,
             CADOMetadata::new(CadoType::SnapshotMetadata, "system"),
-        )?;
+        );
+        let tx = self.begin_transaction();
+        self.put_cadotype_by_path_with_tx(path, cado, &tx)?;
+        tx.commit().map_err(|e| EldError::StorageError {
+            operation: "commit_put_snapshot_metadata".to_string(),
+            details: format!("Failed to commit snapshot metadata write: {e}"),
+        })?;
         Ok(())
     }
 
@@ -110,11 +115,13 @@ impl SnapshotStorage for RocksDBStorage {
             CadoPathKey::Name(&snapshot_chunk_id),
         )?;
         let data = chunk.serialize_bin()?;
-        self.put_cado_data(
-            path,
-            data,
-            CADOMetadata::new(CadoType::SnapshotChunk, "system"),
-        )?;
+        let cado = CadoBody::immutable(data, CADOMetadata::new(CadoType::SnapshotChunk, "system"));
+        let tx = self.begin_transaction();
+        self.put_cadotype_by_path_with_tx(path, cado, &tx)?;
+        tx.commit().map_err(|e| EldError::StorageError {
+            operation: "commit_put_snapshot_chunk".to_string(),
+            details: format!("Failed to commit snapshot chunk write: {e}"),
+        })?;
         Ok(())
     }
 
