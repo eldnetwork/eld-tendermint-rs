@@ -20,6 +20,22 @@ impl RocksDBStorage {
         }
     }
 
+    pub fn get_account_count_with_tx(
+        &self,
+        tx: &Transaction<'_, rocksdb::TransactionDB>,
+    ) -> Result<u64, EldError> {
+        let cf = self.cf_handle("default")?;
+        match tx
+            .get_cf(cf, ACCOUNT_COUNT_KEY)
+            .map_err(|e| EldError::StorageError {
+                operation: "get_account_count_meta_with_tx".to_string(),
+                details: format!("Failed to read account count meta: {e}"),
+            })? {
+            Some(bytes) => Self::decode_u64_meta(&bytes),
+            None => Ok(0),
+        }
+    }
+
     pub fn put_account_count(&self, count: u64) -> Result<(), EldError> {
         let cf = self.cf_handle("default")?;
         self.db

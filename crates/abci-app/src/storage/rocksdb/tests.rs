@@ -2163,11 +2163,14 @@ fn missing_account_count_meta_is_zero() {
         vec![1, 2, 3],
         CADOMetadata::new(CadoType::Account, TEST_ADDR_20),
     );
-    put_test_cado(&storage, path, cado);
-
     assert_eq!(
         storage.get_cado_count(CadoType::Account).expect("missing"),
         0
+    );
+    put_test_cado(&storage, path, cado);
+    assert_eq!(
+        storage.get_cado_count(CadoType::Account).expect("created"),
+        1
     );
     storage
         .put_cado_count(CadoType::Account, 1)

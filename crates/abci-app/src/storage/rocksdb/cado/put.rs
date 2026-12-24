@@ -1,5 +1,5 @@
 use crate::storage::cado_key_generator::CADOKeyGenerator;
-use eld_app_common::cado::{CadoBody, CadoPath};
+use eld_app_common::cado::{CadoBody, CadoPath, CadoType};
 use eld_app_common::error::EldError;
 use rocksdb::{Transaction, TransactionDB};
 use tracing::{error, info};
@@ -64,6 +64,14 @@ impl RocksDBStorage {
             operation: "put_cf_path_index".to_string(),
             details: format!("Failed to update path index: {e}"),
         })?;
+
+        // Update account counter
+        if CadoType::parse_type(cado_type.metadata().type_()) == Some(CadoType::Account)
+            && self.get_cado_by_path(path.clone())?.is_none()
+        {
+            let count = self.get_account_count_with_tx(tx)?;
+            self.put_account_count_with_tx(count + 1, tx)?;
+        }
 
         Ok(())
     }
