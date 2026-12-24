@@ -23,6 +23,8 @@ impl RocksDBStorage {
         // Validate path for security issues
         Self::validate_cado_path_security_enhanced(&path)?;
 
+        info!("Writing CADO type={}", cado_type.metadata().type_());
+
         // For mutable CADOs, we need to ensure the original key remains constant
         let original_key = if let Some(existing_value) = tx
             .get_cf(self.path_index_cf()?, path.as_str().as_bytes())
@@ -81,6 +83,8 @@ impl RocksDBStorage {
     ) -> Result<(), EldError> {
         // Validate path for security issues
         Self::validate_cado_path_security(&path)?;
+
+        info!("Writing CADO type={}", metadata.type_());
 
         let type_ = path.type_();
         let is_mutable = type_ == "account" || type_ == "staking_account";
