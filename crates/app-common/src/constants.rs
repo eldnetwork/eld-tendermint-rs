@@ -16,6 +16,9 @@ pub mod protocol {
 
     /// Maximum number of wallet accounts (`/@eld/account/...`) that can exist on chain.
     pub const MAX_ACCOUNTS: u64 = 1_000_000;
+
+    /// Maximum number of namespaces (`/@eld/namespace/...`) that can exist on chain.
+    pub const MAX_NAMESPACES: u64 = 1_000;
 }
 
 /// Pinboard upload chunking. Post TTL comes from genesis protocol constants.
