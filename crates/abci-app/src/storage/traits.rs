@@ -236,7 +236,7 @@ pub trait CADOStorage: Send + Sync + 'static {
     ) -> Result<(), EldError>;
 
     /// Committed count for `cado_type`. Missing meta is treated as zero.
-    /// Only [`CadoType::Account`] is supported.
+    /// Only [`CadoType::Account`] and [`CadoType::Namespace`] are supported.
     fn get_cado_count(&self, cado_type: CadoType) -> Result<u64, EldError>;
     fn put_cado_count(&self, cado_type: CadoType, count: u64) -> Result<(), EldError>;
     fn put_cado_count_with_tx(

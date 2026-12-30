@@ -461,6 +461,7 @@ impl CADOStorage for HybridStorage {
     fn get_cado_count(&self, cado_type: CadoType) -> Result<u64, EldError> {
         match cado_type {
             CadoType::Account => self.rocks_db.get_account_count(),
+            CadoType::Namespace => self.rocks_db.get_namespace_count(),
             _ => Err(cado_count_not_supported(cado_type)),
         }
     }
@@ -468,6 +469,7 @@ impl CADOStorage for HybridStorage {
     fn put_cado_count(&self, cado_type: CadoType, count: u64) -> Result<(), EldError> {
         match cado_type {
             CadoType::Account => self.rocks_db.put_account_count(count),
+            CadoType::Namespace => self.rocks_db.put_namespace_count(count),
             _ => Err(cado_count_not_supported(cado_type)),
         }
     }
@@ -480,6 +482,7 @@ impl CADOStorage for HybridStorage {
     ) -> Result<(), EldError> {
         match cado_type {
             CadoType::Account => self.rocks_db.put_account_count_with_tx(count, tx),
+            CadoType::Namespace => self.rocks_db.put_namespace_count_with_tx(count, tx),
             _ => Err(cado_count_not_supported(cado_type)),
         }
     }

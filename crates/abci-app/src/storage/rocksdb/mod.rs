@@ -13,6 +13,7 @@ mod cado;
 mod column_families;
 mod indexer;
 mod keys;
+mod namespace_count;
 mod pinboard;
 mod pinboard_gc;
 mod snapshots;

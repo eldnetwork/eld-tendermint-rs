@@ -2180,7 +2180,25 @@ fn missing_account_count_meta_is_zero() {
         1
     );
     let err = storage
-        .get_cado_count(CadoType::Namespace)
+        .get_cado_count(CadoType::StakingAccount)
         .expect_err("unsupported");
     assert!(err.to_string().contains("not supported"));
+}
+
+#[test]
+fn missing_namespace_count_meta_is_zero() {
+    let storage = create_test_storage();
+    assert_eq!(
+        storage
+            .get_cado_count(CadoType::Namespace)
+            .expect("missing"),
+        0
+    );
+    storage
+        .put_cado_count(CadoType::Namespace, 1)
+        .expect("put count");
+    assert_eq!(
+        storage.get_cado_count(CadoType::Namespace).expect("stored"),
+        1
+    );
 }

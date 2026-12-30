@@ -133,14 +133,14 @@ impl CADOStorage for MockStorage {
 
     fn get_cado_count(&self, cado_type: CadoType) -> Result<u64, EldError> {
         match cado_type {
-            CadoType::Account => Ok(0),
+            CadoType::Account | CadoType::Namespace => Ok(0),
             _ => Err(cado_count_not_supported(cado_type)),
         }
     }
 
     fn put_cado_count(&self, cado_type: CadoType, _count: u64) -> Result<(), EldError> {
         match cado_type {
-            CadoType::Account => Ok(()),
+            CadoType::Account | CadoType::Namespace => Ok(()),
             _ => Err(cado_count_not_supported(cado_type)),
         }
     }
@@ -152,7 +152,7 @@ impl CADOStorage for MockStorage {
         _tx: &Transaction<'_, rocksdb::TransactionDB>,
     ) -> Result<(), EldError> {
         match cado_type {
-            CadoType::Account => Ok(()),
+            CadoType::Account | CadoType::Namespace => Ok(()),
             _ => Err(cado_count_not_supported(cado_type)),
         }
     }

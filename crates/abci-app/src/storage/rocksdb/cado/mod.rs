@@ -111,6 +111,7 @@ impl CADOStorage for RocksDBStorage {
     fn get_cado_count(&self, cado_type: CadoType) -> Result<u64, EldError> {
         match cado_type {
             CadoType::Account => self.get_account_count(),
+            CadoType::Namespace => self.get_namespace_count(),
             _ => Err(cado_count_not_supported(cado_type)),
         }
     }
@@ -118,6 +119,7 @@ impl CADOStorage for RocksDBStorage {
     fn put_cado_count(&self, cado_type: CadoType, count: u64) -> Result<(), EldError> {
         match cado_type {
             CadoType::Account => self.put_account_count(count),
+            CadoType::Namespace => self.put_namespace_count(count),
             _ => Err(cado_count_not_supported(cado_type)),
         }
     }
@@ -130,6 +132,7 @@ impl CADOStorage for RocksDBStorage {
     ) -> Result<(), EldError> {
         match cado_type {
             CadoType::Account => self.put_account_count_with_tx(count, tx),
+            CadoType::Namespace => self.put_namespace_count_with_tx(count, tx),
             _ => Err(cado_count_not_supported(cado_type)),
         }
     }
