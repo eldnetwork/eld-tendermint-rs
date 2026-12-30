@@ -1,8 +1,8 @@
 use crate::abci_interface::ConsensusConnection;
 use crate::app_state::AccountWithCadoHash;
 use crate::errors::{
-    response_deliver_tx_error_insufficient_funds, response_deliver_tx_error_sender_doesnt_exist,
-    response_deliver_tx_error_validation_failed,
+    response_deliver_tx_error_insufficient_funds, response_deliver_tx_error_max_accounts,
+    response_deliver_tx_error_sender_doesnt_exist, response_deliver_tx_error_validation_failed,
 };
 use crate::storage::traits::ConsensusConnectionStorage;
 use abci::types::{Event, ResponseDeliverTx};
@@ -11,6 +11,7 @@ use eld_app_common::{
     account::Account,
     cado::{CADOMetadata, CadoBody, CadoPath, CadoPathKey, CadoType},
     coin::Coin,
+    constants::protocol::MAX_ACCOUNTS,
     constants::tx_type,
     create_event_attribute,
     nonce::Nonce,
@@ -90,6 +91,25 @@ where
                 "Recipient account not found, initializing: {}",
                 recipient_str
             );
+            match current_state.account_count {
+                Some(count) if count >= MAX_ACCOUNTS => {
+                    error!(
+                        account_count = count,
+                        max_accounts = MAX_ACCOUNTS,
+                        "Rejecting transfer that would create a new account"
+                    );
+                    return response_deliver_tx_error_max_accounts();
+                }
+                Some(count) => {
+                    current_state.account_count = Some(count + 1);
+                }
+                None => {
+                    error!("Account count was not loaded for this block");
+                    return response_deliver_tx_error_validation_failed(
+                        "Account count was not loaded for this block".to_string(),
+                    );
+                }
+            }
             AccountWithCadoHash {
                 account: Account::new(transfer_tx.recipient, Coin::zero(), Nonce::new(Nonce::ZERO)),
                 hash: [0; 32], // Initial hash for new account

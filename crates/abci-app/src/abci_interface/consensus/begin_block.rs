@@ -3,8 +3,9 @@ use crate::errors::handle_recoverable_eld_error;
 use crate::node_identity::ensure_identity_from_status;
 use crate::storage::traits::ConsensusConnectionStorage;
 use abci::types::*;
+use eld_app_common::cado::CadoType;
 use eld_app_common::error::EldError;
-use tracing::info;
+use tracing::{info, warn};
 
 impl<S> ConsensusConnection<S>
 where
@@ -95,7 +96,20 @@ where
             "begin_block: committed_state.envelope.committed_cado_cache.len(): {}",
             committed_state.envelope.committed_cado_cache.len()
         );
-        *current_state = Some(committed_state);
+        let mut next_state = committed_state;
+        next_state.account_count = None;
+        match self.storage.get_cado_count(CadoType::Account) {
+            Ok(count) => next_state.account_count = Some(count),
+            Err(e) => {
+                warn!(
+                    error = %e,
+                    "CADO count could not be read; app state account count will start at 0"
+                );
+                handle_recoverable_eld_error(e);
+                return Default::default();
+            }
+        }
+        *current_state = Some(next_state);
 
         Default::default()
     }

@@ -1048,3 +1048,72 @@ async fn transfer_app_hash_is_stable_and_reloads_from_rocksdb() {
     assert_eq!(restored.app_hash(), &hash_a);
     assert_eq!(restored.envelope.state_trie.root_hash(), trie_a);
 }
+
+#[tokio::test]
+async fn begin_block_loads_account_count_from_db() {
+    use crate::storage::traits::CADOStorage;
+
+    let harness = in_process_harness();
+    harness
+        .storage
+        .put_cado_count(CadoType::Account, 7)
+        .expect("store account count");
+
+    harness
+        .consensus
+        .begin_block(RequestBeginBlock {
+            header: Some(Header {
+                height: snapshot_height(),
+                chain_id: TRANSFER_CHAIN_ID.into(),
+                ..Default::default()
+            }),
+            ..Default::default()
+        })
+        .await;
+
+    let current = harness.consensus.current_state.lock().expect("current");
+    assert_eq!(
+        current.as_ref().expect("current state").account_count,
+        Some(7)
+    );
+}
+
+#[tokio::test]
+async fn transfer_to_new_account_rejected_when_account_count_at_max() {
+    use crate::storage::traits::CADOStorage;
+    use eld_app_common::constants::protocol::MAX_ACCOUNTS;
+
+    let harness = in_process_harness();
+    let signing_key = SigningKey::from_bytes(&TRANSFER_SENDER_SEED);
+    seed_harness_sender(&harness, &signing_key);
+    harness
+        .storage
+        .put_cado_count(CadoType::Account, MAX_ACCOUNTS)
+        .expect("store max account count");
+
+    let tx = signed_transfer_tx(&signing_key, transfer_recipient(), 1);
+    let tx_bytes = hex_encode_tx(&tx);
+    let height = snapshot_height();
+    harness
+        .consensus
+        .begin_block(RequestBeginBlock {
+            header: Some(Header {
+                height,
+                chain_id: TRANSFER_CHAIN_ID.into(),
+                ..Default::default()
+            }),
+            ..Default::default()
+        })
+        .await;
+    let deliver = harness
+        .consensus
+        .deliver_tx(RequestDeliverTx { tx: tx_bytes })
+        .await;
+    assert_eq!(deliver.code, 79, "deliver_tx: {}", deliver.log);
+
+    let current = harness.consensus.current_state.lock().expect("current");
+    assert_eq!(
+        current.as_ref().expect("current state").account_count,
+        Some(MAX_ACCOUNTS)
+    );
+}

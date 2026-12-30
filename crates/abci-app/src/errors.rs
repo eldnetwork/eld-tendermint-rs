@@ -209,6 +209,16 @@ pub fn response_deliver_tx_error_sender_doesnt_exist(error_log: String) -> Respo
     }
 }
 
+pub fn response_deliver_tx_error_max_accounts() -> ResponseDeliverTx {
+    ResponseDeliverTx {
+        code: 79,
+        codespace: ELD_CODESPACE.to_string(),
+        log: "Account limit reached".to_owned(),
+        info: "Account limit reached".to_owned(),
+        ..Default::default()
+    }
+}
+
 // Fee-related errors (11-15)
 pub fn response_check_tx_error_insufficient_fee(
     required_fee: u128,

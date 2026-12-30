@@ -16,6 +16,9 @@ pub struct AppState {
     app_hash: AppHash,
     pub envelope: AppStateEnvelope,
     pub chain_id: String,
+    /// Live wallet-account count for the current block. Cleared and reloaded from DB at begin block.
+    #[serde(skip, default)]
+    pub account_count: Option<u64>,
 }
 
 impl PartialEq for AppState {
