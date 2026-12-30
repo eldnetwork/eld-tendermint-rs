@@ -219,6 +219,16 @@ pub fn response_deliver_tx_error_max_accounts() -> ResponseDeliverTx {
     }
 }
 
+pub fn response_deliver_tx_error_max_namespaces() -> ResponseDeliverTx {
+    ResponseDeliverTx {
+        code: 80,
+        codespace: ELD_CODESPACE.to_string(),
+        log: "Namespace limit reached".to_owned(),
+        info: "Namespace limit reached".to_owned(),
+        ..Default::default()
+    }
+}
+
 // Fee-related errors (11-15)
 pub fn response_check_tx_error_insufficient_fee(
     required_fee: u128,

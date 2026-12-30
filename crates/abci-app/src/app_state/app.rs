@@ -19,7 +19,7 @@ pub struct AppState {
     /// Live wallet-account count for the current block. Cleared and reloaded from DB at begin block.
     #[serde(skip, default)]
     pub account_count: Option<u64>,
-    /// Live namespace count for the current block.
+    /// Live namespace count for the current block. Cleared and reloaded from DB at begin block.
     #[serde(skip, default)]
     pub namespace_count: Option<u64>,
 }

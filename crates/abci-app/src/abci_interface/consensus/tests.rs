@@ -260,6 +260,7 @@ async fn test_add_namespace_commit_flushes_registry_to_cache_and_trie() {
             &signing_key,
             10_000_000,
         );
+        current.as_mut().expect("current state").namespace_count = Some(0);
     }
     {
         let mut committed = consensus.committed_state.lock().expect("committed lock");
@@ -345,6 +346,7 @@ async fn test_add_namespace_duplicate_slug_same_block_rejected() {
             10_000_000,
         );
         current.as_mut().expect("current state").chain_id = chain_id.to_string();
+        current.as_mut().expect("current state").namespace_count = Some(0);
     }
     {
         let mut committed = consensus.committed_state.lock().expect("committed lock");
@@ -386,6 +388,7 @@ async fn test_add_namespace_duplicate_slug_next_block_rejected() {
             10_000_000,
         );
         current.as_mut().expect("current state").chain_id = chain_id.to_string();
+        current.as_mut().expect("current state").namespace_count = Some(0);
     }
     {
         let mut committed = consensus.committed_state.lock().expect("committed lock");
@@ -406,6 +409,8 @@ async fn test_add_namespace_duplicate_slug_next_block_rejected() {
     {
         let mut committed = consensus.committed_state.lock().expect("committed lock");
         committed.chain_id = chain_id.to_string();
+        let mut current = consensus.current_state.lock().expect("current lock");
+        current.as_mut().expect("current state").namespace_count = Some(1);
     }
 
     let tx2 = signed_add_namespace_tx(&signing_key, "peter", 2, chain_id);
@@ -1115,5 +1120,74 @@ async fn transfer_to_new_account_rejected_when_account_count_at_max() {
     assert_eq!(
         current.as_ref().expect("current state").account_count,
         Some(MAX_ACCOUNTS)
+    );
+}
+
+#[tokio::test]
+async fn begin_block_loads_namespace_count_from_db() {
+    use crate::storage::traits::CADOStorage;
+
+    let harness = in_process_harness();
+    harness
+        .storage
+        .put_cado_count(CadoType::Namespace, 4)
+        .expect("store namespace count");
+
+    harness
+        .consensus
+        .begin_block(RequestBeginBlock {
+            header: Some(Header {
+                height: snapshot_height(),
+                chain_id: TRANSFER_CHAIN_ID.into(),
+                ..Default::default()
+            }),
+            ..Default::default()
+        })
+        .await;
+
+    let current = harness.consensus.current_state.lock().expect("current");
+    assert_eq!(
+        current.as_ref().expect("current state").namespace_count,
+        Some(4)
+    );
+}
+
+#[tokio::test]
+async fn add_namespace_rejected_when_namespace_count_at_max() {
+    use crate::storage::traits::CADOStorage;
+    use eld_app_common::constants::protocol::MAX_NAMESPACES;
+
+    let harness = in_process_harness();
+    let signing_key = SigningKey::from_bytes(&TRANSFER_SENDER_SEED);
+    seed_harness_sender(&harness, &signing_key);
+    harness
+        .storage
+        .put_cado_count(CadoType::Namespace, MAX_NAMESPACES)
+        .expect("store max namespace count");
+
+    let tx = signed_add_namespace_tx(&signing_key, "peter", 1, TRANSFER_CHAIN_ID);
+    let tx_bytes = hex_encode_tx(&tx);
+    let height = snapshot_height();
+    harness
+        .consensus
+        .begin_block(RequestBeginBlock {
+            header: Some(Header {
+                height,
+                chain_id: TRANSFER_CHAIN_ID.into(),
+                ..Default::default()
+            }),
+            ..Default::default()
+        })
+        .await;
+    let deliver = harness
+        .consensus
+        .deliver_tx(RequestDeliverTx { tx: tx_bytes })
+        .await;
+    assert_eq!(deliver.code, 80, "deliver_tx: {}", deliver.log);
+
+    let current = harness.consensus.current_state.lock().expect("current");
+    assert_eq!(
+        current.as_ref().expect("current state").namespace_count,
+        Some(MAX_NAMESPACES)
     );
 }

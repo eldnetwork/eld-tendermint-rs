@@ -73,6 +73,14 @@ impl RocksDBStorage {
             self.put_account_count_with_tx(count + 1, tx)?;
         }
 
+        // Update namespace counter
+        if CadoType::parse_type(cado_type.metadata().type_()) == Some(CadoType::Namespace)
+            && self.get_cado_by_path(path.clone())?.is_none()
+        {
+            let count = self.get_namespace_count_with_tx(tx)?;
+            self.put_namespace_count_with_tx(count + 1, tx)?;
+        }
+
         Ok(())
     }
 }

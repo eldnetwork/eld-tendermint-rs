@@ -1,7 +1,7 @@
 use crate::abci_interface::ConsensusConnection;
 use crate::errors::{
-    response_deliver_tx_error_insufficient_funds, response_deliver_tx_error_sender_doesnt_exist,
-    response_deliver_tx_error_validation_failed,
+    response_deliver_tx_error_insufficient_funds, response_deliver_tx_error_max_namespaces,
+    response_deliver_tx_error_sender_doesnt_exist, response_deliver_tx_error_validation_failed,
 };
 use crate::storage::traits::ConsensusConnectionStorage;
 use abci::types::{Event, ResponseDeliverTx};
@@ -10,6 +10,7 @@ use eld_app_common::{
     account::Account,
     cado::{CADOMetadata, CadoBody, CadoPath, CadoPathKey, CadoType},
     coin::Coin,
+    constants::protocol::MAX_NAMESPACES,
     constants::tx_type,
     create_event_attribute,
     namespace::{NamespaceRecord, slug_to_namespace_cadopath},
@@ -56,6 +57,26 @@ where
         .validate_add_namespace_not_taken(&canonical_slug)
     {
         return response_deliver_tx_error_validation_failed(e.to_string());
+    }
+
+    match current_state.namespace_count {
+        Some(count) if count >= MAX_NAMESPACES => {
+            error!(
+                namespace_count = count,
+                max_namespaces = MAX_NAMESPACES,
+                "Rejecting AddNamespace that would create a new namespace"
+            );
+            return response_deliver_tx_error_max_namespaces();
+        }
+        Some(count) => {
+            current_state.namespace_count = Some(count + 1);
+        }
+        None => {
+            error!("Namespace count was not loaded for this block");
+            return response_deliver_tx_error_validation_failed(
+                "Namespace count was not loaded for this block".to_string(),
+            );
+        }
     }
 
     let registry_path = match slug_to_namespace_cadopath(&canonical_slug) {

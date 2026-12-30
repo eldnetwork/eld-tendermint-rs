@@ -109,6 +109,18 @@ where
                 return Default::default();
             }
         }
+        next_state.namespace_count = None;
+        match self.storage.get_cado_count(CadoType::Namespace) {
+            Ok(count) => next_state.namespace_count = Some(count),
+            Err(e) => {
+                warn!(
+                    error = %e,
+                    "CADO count could not be read; app state namespace count will start at 0"
+                );
+                handle_recoverable_eld_error(e);
+                return Default::default();
+            }
+        }
         *current_state = Some(next_state);
 
         Default::default()

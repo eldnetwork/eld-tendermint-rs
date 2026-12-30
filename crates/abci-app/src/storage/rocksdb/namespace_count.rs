@@ -20,7 +20,6 @@ impl RocksDBStorage {
         }
     }
 
-    #[allow(dead_code)] // read during namespace writes once count tracking is wired in
     pub fn get_namespace_count_with_tx(
         &self,
         tx: &Transaction<'_, rocksdb::TransactionDB>,
