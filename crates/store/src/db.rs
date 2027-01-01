@@ -8,7 +8,7 @@ use std::fs;
 use std::path::Path;
 use std::sync::{Arc, Mutex};
 
-use rocksdb::{DB, Direction, IteratorMode, WriteOptions};
+use rocksdb::{DB, Direction, IteratorMode, Options, WriteOptions};
 
 use crate::ensured::Ensured;
 use crate::error::Error;
@@ -200,6 +200,10 @@ fn prefix_end(prefix: &[u8]) -> Option<Vec<u8>> {
     None
 }
 
+const ROCKSDB_WRITE_BUFFER_SIZE: usize = 8 * 1024 * 1024;
+const ROCKSDB_TARGET_FILE_SIZE_BASE: u64 = 8 * 1024 * 1024;
+const ROCKSDB_MAX_BYTES_FOR_LEVEL_BASE: u64 = 32 * 1024 * 1024;
+
 /// RocksDB in a directory this crate owns. One default column family.
 ///
 /// Opening a Go goleveldb directory returns [`Error::GoLevelDb`] and does not
@@ -219,7 +223,12 @@ impl RocksDb {
     pub fn open(path: impl AsRef<Path>) -> Result<Self, Error> {
         let path = path.as_ref();
         refuse_goleveldb(path)?;
-        let db = DB::open_default(path).map_err(|err| Error::Db(err.to_string()))?;
+        let mut opts = Options::default();
+        opts.create_if_missing(true);
+        opts.set_target_file_size_base(ROCKSDB_TARGET_FILE_SIZE_BASE);
+        opts.set_max_bytes_for_level_base(ROCKSDB_MAX_BYTES_FOR_LEVEL_BASE);
+        opts.set_write_buffer_size(ROCKSDB_WRITE_BUFFER_SIZE);
+        let db = DB::open(&opts, path).map_err(|err| Error::Db(err.to_string()))?;
         Ok(Self { db })
     }
 }

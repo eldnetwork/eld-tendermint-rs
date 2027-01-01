@@ -28,6 +28,10 @@ pub use column_families::eld_column_family_descriptors;
 
 const PROTOCOL_CONSTANTS_KEY: &[u8] = b"protocol_constants";
 
+pub(crate) const ROCKSDB_WRITE_BUFFER_SIZE: usize = 8 * 1024 * 1024;
+pub(crate) const ROCKSDB_TARGET_FILE_SIZE_BASE: u64 = 8 * 1024 * 1024;
+pub(crate) const ROCKSDB_MAX_BYTES_FOR_LEVEL_BASE: u64 = 32 * 1024 * 1024;
+
 /// RocksDB-based implementation of AccountStorage
 pub struct RocksDBStorage {
     pub db: TransactionDB,
@@ -50,9 +54,9 @@ impl RocksDBStorage {
         opts.set_level_zero_file_num_compaction_trigger(4);
         opts.set_level_zero_slowdown_writes_trigger(8);
         opts.set_level_zero_stop_writes_trigger(12);
-        opts.set_target_file_size_base(64 * 1024 * 1024);
-        opts.set_max_bytes_for_level_base(256 * 1024 * 1024);
-        opts.set_write_buffer_size(64 * 1024 * 1024);
+        opts.set_target_file_size_base(ROCKSDB_TARGET_FILE_SIZE_BASE);
+        opts.set_max_bytes_for_level_base(ROCKSDB_MAX_BYTES_FOR_LEVEL_BASE);
+        opts.set_write_buffer_size(ROCKSDB_WRITE_BUFFER_SIZE);
         opts.set_max_write_buffer_number(2);
         opts.set_min_write_buffer_number_to_merge(1);
 

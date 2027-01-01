@@ -1,6 +1,9 @@
 use rocksdb::{ColumnFamily, ColumnFamilyDescriptor, Options};
 
 use super::RocksDBStorage;
+use super::{
+    ROCKSDB_MAX_BYTES_FOR_LEVEL_BASE, ROCKSDB_TARGET_FILE_SIZE_BASE, ROCKSDB_WRITE_BUFFER_SIZE,
+};
 use eld_app_common::error::EldError;
 
 /// Column families whose SST bytes are counted as pinboard payload storage in admin stats.
@@ -29,23 +32,27 @@ pub(super) const ELD_CF_NAMES_FOR_ADMIN_STATS: &[&str] = &[
 
 /// Column family descriptors for the Eld application database (passed to TransactionDB and read-only DB helpers).
 pub fn eld_column_family_descriptors() -> Vec<ColumnFamilyDescriptor> {
+    let mut opts = Options::default();
+    opts.set_target_file_size_base(ROCKSDB_TARGET_FILE_SIZE_BASE);
+    opts.set_max_bytes_for_level_base(ROCKSDB_MAX_BYTES_FOR_LEVEL_BASE);
+    opts.set_write_buffer_size(ROCKSDB_WRITE_BUFFER_SIZE);
     vec![
-        ColumnFamilyDescriptor::new("cado", Options::default()),
-        ColumnFamilyDescriptor::new("path_index", Options::default()),
-        ColumnFamilyDescriptor::new("cado_map", Options::default()),
-        ColumnFamilyDescriptor::new("indexed_transactions", Options::default()),
-        ColumnFamilyDescriptor::new("indexed_events", Options::default()),
-        ColumnFamilyDescriptor::new("missing_content", Options::default()),
-        ColumnFamilyDescriptor::new("pinboard_meta", Options::default()),
-        ColumnFamilyDescriptor::new("pinboard_temp_blobs", Options::default()),
-        ColumnFamilyDescriptor::new("pinboard_refcounts", Options::default()),
-        ColumnFamilyDescriptor::new("pinboard_idx_wallet", Options::default()),
-        ColumnFamilyDescriptor::new("pinboard_idx_tag", Options::default()),
-        ColumnFamilyDescriptor::new("pinboard_idx_expiry", Options::default()),
-        ColumnFamilyDescriptor::new("pinboard_idx_commit", Options::default()),
-        ColumnFamilyDescriptor::new("pinboard_gc_meta", Options::default()),
-        ColumnFamilyDescriptor::new("pinboard_gc_deleted_log", Options::default()),
-        ColumnFamilyDescriptor::new("verified_proof_submissions", Options::default()),
+        ColumnFamilyDescriptor::new("cado", opts.clone()),
+        ColumnFamilyDescriptor::new("path_index", opts.clone()),
+        ColumnFamilyDescriptor::new("cado_map", opts.clone()),
+        ColumnFamilyDescriptor::new("indexed_transactions", opts.clone()),
+        ColumnFamilyDescriptor::new("indexed_events", opts.clone()),
+        ColumnFamilyDescriptor::new("missing_content", opts.clone()),
+        ColumnFamilyDescriptor::new("pinboard_meta", opts.clone()),
+        ColumnFamilyDescriptor::new("pinboard_temp_blobs", opts.clone()),
+        ColumnFamilyDescriptor::new("pinboard_refcounts", opts.clone()),
+        ColumnFamilyDescriptor::new("pinboard_idx_wallet", opts.clone()),
+        ColumnFamilyDescriptor::new("pinboard_idx_tag", opts.clone()),
+        ColumnFamilyDescriptor::new("pinboard_idx_expiry", opts.clone()),
+        ColumnFamilyDescriptor::new("pinboard_idx_commit", opts.clone()),
+        ColumnFamilyDescriptor::new("pinboard_gc_meta", opts.clone()),
+        ColumnFamilyDescriptor::new("pinboard_gc_deleted_log", opts.clone()),
+        ColumnFamilyDescriptor::new("verified_proof_submissions", opts),
     ]
 }
 
