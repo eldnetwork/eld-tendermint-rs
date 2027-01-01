@@ -88,6 +88,13 @@ pub trait Db: Send + Sync + 'static {
     ///
     /// Returns [`Error::Db`] when the backend scan fails.
     fn iter_prefix(&self, prefix: &[u8]) -> Result<Vec<PrefixRow>, Error>;
+
+    /// Flush memtables and rewrite SST files so deletes can shrink on disk.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Db`] when flush fails. `MemDb` does nothing.
+    fn compact(&self) -> Result<(), Error>;
 }
 
 impl<T: Db + ?Sized> Db for Arc<T> {
@@ -113,6 +120,10 @@ impl<T: Db + ?Sized> Db for Arc<T> {
 
     fn iter_prefix(&self, prefix: &[u8]) -> Result<Vec<PrefixRow>, Error> {
         (**self).iter_prefix(prefix)
+    }
+
+    fn compact(&self) -> Result<(), Error> {
+        (**self).compact()
     }
 }
 
@@ -170,6 +181,10 @@ impl Db for MemDb {
                 .collect(),
         };
         Ok(rows)
+    }
+
+    fn compact(&self) -> Result<(), Error> {
+        Ok(())
     }
 }
 
@@ -337,5 +352,11 @@ impl Db for RocksDb {
             rows.push((key.to_vec(), value.to_vec()));
         }
         Ok(rows)
+    }
+
+    fn compact(&self) -> Result<(), Error> {
+        self.db.flush().map_err(|err| Error::Db(err.to_string()))?;
+        self.db.compact_range(None::<&[u8]>, None::<&[u8]>);
+        Ok(())
     }
 }

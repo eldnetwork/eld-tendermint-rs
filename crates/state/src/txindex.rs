@@ -28,6 +28,13 @@ pub trait IndexTxs: Send + Sync {
     ///
     /// Returns a database error. A missing key is not an error.
     fn prune_txs(&self, from_height: i64, prune_to: i64) -> Result<u64, Error>;
+
+    /// Flush and compact the tx index after a prune.
+    ///
+    /// # Errors
+    ///
+    /// Returns a database error when compact fails.
+    fn compact(&self) -> Result<(), Error>;
 }
 
 /// What the node calls after `save_block` and a successful index write.
@@ -209,6 +216,15 @@ impl<D: Db> TxIndex<D> {
         }
         Ok(deleted)
     }
+
+    /// Flush and compact the underlying database after a prune.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Db`] when compact fails.
+    pub fn compact(&self) -> Result<(), Error> {
+        self.db.compact().map_err(|err| Error::Db(err.to_string()))
+    }
 }
 
 impl<D: Db + 'static> IndexTxs for TxIndex<D> {
@@ -218,6 +234,10 @@ impl<D: Db + 'static> IndexTxs for TxIndex<D> {
 
     fn prune_txs(&self, from_height: i64, prune_to: i64) -> Result<u64, Error> {
         TxIndex::prune_txs(self, from_height, prune_to)
+    }
+
+    fn compact(&self) -> Result<(), Error> {
+        TxIndex::compact(self)
     }
 }
 

@@ -74,6 +74,15 @@ impl<D: Db> BlockStore<D> {
         self.state.lock().ensured("block store state lock").height
     }
 
+    /// Flush and compact the underlying database after a prune.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Db`] when flush fails.
+    pub fn compact(&self) -> Result<(), Error> {
+        self.db.compact()
+    }
+
     /// `height - base + 1`, or 0 when `height` is 0.
     #[must_use]
     pub fn size(&self) -> i64 {

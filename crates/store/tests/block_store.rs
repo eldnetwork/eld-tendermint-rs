@@ -428,6 +428,18 @@ fn rocksdb_round_trip_and_goleveldb_refusal() {
     assert!(!go_dir.path.join("IDENTITY").exists());
 }
 
+#[test]
+fn rocksdb_compact_after_delete_keeps_remaining_keys() {
+    let dir = TempDir::new("compact");
+    let db = RocksDb::open(&dir.path).expect("open rocksdb");
+    db.set(b"keep", b"yes").expect("set keep");
+    db.set(b"drop", b"no").expect("set drop");
+    db.delete(b"drop").expect("delete");
+    db.compact().expect("compact");
+    assert_eq!(db.get(b"keep").expect("get keep"), Some(b"yes".to_vec()));
+    assert!(db.get(b"drop").expect("get drop").is_none());
+}
+
 fn summary_pair(end_height: i64, app: &[u8], snapshot: &[u8]) -> (SummaryHeader, SummaryBody) {
     let validators = ValidatorSet::new(vec![Validator::new(
         PubKey::from_bytes(&[0x11; 32]).expect("pubkey"),

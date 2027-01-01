@@ -325,6 +325,21 @@ pub fn spawn_prune<D: Db + 'static>(
             Some(height) => height < end_height,
             None => true,
         };
+        if blocks_ok && txs_ok {
+            if let Err(err) = compact_after_prune(store.as_ref(), tx_index.as_deref()) {
+                let err = err.to_string();
+                log_line(
+                    Level::Error,
+                    "consensus",
+                    "compact after prune failed",
+                    &[
+                        ("end_height", end_height_text.as_str()),
+                        ("err", err.as_str()),
+                    ],
+                );
+                return;
+            }
+        }
         if blocks_ok && txs_ok && marker_is_behind {
             if let Err(err) = store.save_last_pruned_height(end_height) {
                 let err = err.to_string();
@@ -340,6 +355,17 @@ pub fn spawn_prune<D: Db + 'static>(
             }
         }
     });
+}
+
+fn compact_after_prune<D: Db>(
+    store: &BlockStore<D>,
+    tx_index: Option<&dyn IndexTxs>,
+) -> Result<(), crate::Error> {
+    store.compact().map_err(state_db_err)?;
+    if let Some(index) = tx_index {
+        index.compact()?;
+    }
+    Ok(())
 }
 
 /// Deletes block-store and tx-index data below the current summary's `end_height + 1`.
@@ -409,6 +435,7 @@ pub fn catch_up_prune<D: Db + 'static>(
     if let Some(tx_index) = tx_index.as_ref() {
         tx_index.prune_txs(from_height, target)?;
     }
+    compact_after_prune(store.as_ref(), tx_index.as_deref())?;
     store
         .save_last_pruned_height(end_height)
         .map_err(state_db_err)?;
